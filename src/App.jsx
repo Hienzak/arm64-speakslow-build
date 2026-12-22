@@ -1630,89 +1630,90 @@ export default function App() {
     }[miniFlash.type] || 'text-gray-900 dark:text-white') : '';
     return (
       <div
-        className={`group relative h-screen w-screen flex items-center gap-3 px-3 bg-white/95 dark:bg-gray-900/95 rounded-xl shadow-2xl overflow-hidden select-none ${
+        className={`group relative h-screen w-screen flex items-center gap-2 px-2.5 bg-white/95 dark:bg-gray-900/95 rounded-xl shadow-2xl overflow-hidden select-none ${
           commandMode
             ? 'border-2 border-dashed border-sky-400'
             : 'border border-gray-200 dark:border-gray-700/70'
         }`}
-        style={{ WebkitAppRegion: 'drag' }}
       >
-        <div className={`shrink-0 w-10 h-10 rounded-lg flex items-center justify-center transition-colors ${
-          isRecording ? (commandMode ? 'bg-sky-400 animate-pulse' : 'bg-red-500 animate-pulse') : commandMode ? 'bg-sky-100 dark:bg-sky-900/40' : 'bg-gray-100 dark:bg-gray-800'
-        }`}>
-          <img src="./icon.png" alt="" className="w-7 h-7 rounded-md" draggable="false" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className={`text-[13px] font-semibold leading-tight ${
-            miniFlash ? flashColor
-              : isRecording ? (commandMode ? 'text-sky-500 dark:text-sky-300' : 'text-red-500 dark:text-red-400')
-              : commandMode ? 'text-sky-500 dark:text-sky-300'
-              : 'text-gray-900 dark:text-white'
-          }`}>
-            {miniFlash ? miniFlash.message
-              : isRecording ? (commandMode ? t('panel.commandListening') : t('panel.recordingIndicator'))
-              : (isRecordingProcessing || isOptimizing) ? t('app.processing')
-              : commandMode ? t('panel.commandModeBadge')
-              : t('panel.miniIdle')}
-          </div>
-          <div className="text-[11px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5 overflow-hidden">
-            {shouldMarquee ? (
-              <div
-                className="mini-marquee"
-                style={{ animationDuration: `${Math.max(8, miniText.length * 0.45)}s` }}
-              >
-                <span>{miniText}</span>
-                <span>{miniText}</span>
-              </div>
-            ) : (
-              // key 綁內容：提示換句時重新掛載 → 觸發淡入，不會硬跳
-              <span key={miniText} className="truncate block mini-tip-fade">{miniText}</span>
-            )}
-          </div>
-        </div>
-        {/* 按鈕列：平常藏起來讓文字佔滿寬度（四顆按鈕並排會把「按 右 Alt 說話」擠成兩行），
-            滑鼠移上去才浮出。絕對定位故不佔版面空間。 */}
+        {/* 只有左側圖示與文字區可拖曳，避免 Windows Electron 的 -webkit-app-region:drag 攔截右側按鈕的滑鼠/觸控事件 */}
         <div
-          className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-3 rounded-lg
-                     bg-gradient-to-l from-white via-white to-transparent
-                     dark:from-gray-900 dark:via-gray-900 dark:to-transparent
-                     opacity-0 group-hover:opacity-100 transition-opacity duration-150"
+          className="flex-1 min-w-0 h-full flex items-center gap-2.5"
+          style={{ WebkitAppRegion: 'drag' }}
+        >
+          <div className={`shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
+            isRecording ? (commandMode ? 'bg-sky-400 animate-pulse' : 'bg-red-500 animate-pulse') : commandMode ? 'bg-sky-100 dark:bg-sky-900/40' : 'bg-gray-100 dark:bg-gray-800'
+          }`}>
+            <img src="./icon.png" alt="" className="w-6 h-6 rounded-md" draggable="false" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className={`text-[13px] font-semibold leading-tight truncate ${
+              miniFlash ? flashColor
+                : isRecording ? (commandMode ? 'text-sky-500 dark:text-sky-300' : 'text-red-500 dark:text-red-400')
+                : commandMode ? 'text-sky-500 dark:text-sky-300'
+                : 'text-gray-900 dark:text-white'
+            }`}>
+              {miniFlash ? miniFlash.message
+                : isRecording ? (commandMode ? t('panel.commandListening') : t('panel.recordingIndicator'))
+                : (isRecordingProcessing || isOptimizing) ? t('app.processing')
+                : commandMode ? t('panel.commandModeBadge')
+                : t('panel.miniIdle')}
+            </div>
+            <div className="text-[11px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5 overflow-hidden">
+              {shouldMarquee ? (
+                <div
+                  className="mini-marquee"
+                  style={{ animationDuration: `${Math.max(8, miniText.length * 0.45)}s` }}
+                >
+                  <span>{miniText}</span>
+                  <span>{miniText}</span>
+                </div>
+              ) : (
+                // key 綁內容：提示換句時重新掛載 → 觸發淡入，不會硬跳
+                <span key={miniText} className="truncate block mini-tip-fade">{miniText}</span>
+              )}
+            </div>
+          </div>
+        </div>
+        {/* 右側按鈕列：放大與隱藏鈕常駐可見（Surface 觸控與滑鼠皆可直接點），複製與設定鈕於滑鼠移入時顯示 */}
+        <div
+          className="shrink-0 flex items-center gap-0.5"
           style={{ WebkitAppRegion: 'no-drag' }}
         >
-        {/* 按鈕列：複製鈕永遠佔位（沒結果時變淡停用），避免它時有時無害其他鈕跳來跳去 */}
-          <button
-            onClick={() => { if (!lastText) return; window.electronAPI?.copyText?.(lastText); setMiniCopied(true); setTimeout(() => setMiniCopied(false), 1200); }}
-            disabled={!lastText}
-            title={t('app.copy')}
-            style={{ WebkitAppRegion: 'no-drag' }}
-            className={`shrink-0 p-1.5 rounded-lg transition-colors ${
-              !lastText
-                ? 'text-gray-300 dark:text-gray-600 cursor-default'
-                : miniCopied
-                  ? 'text-emerald-500'
-                  : 'text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700/80'
-            }`}
-          >
-            <Copy className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => { try { window.electronAPI?.openSettingsWindow?.(); } catch (e) { /* ignore */ } }}
-            title={t('panel.settings')}
-            style={{ WebkitAppRegion: 'no-drag' }}
-            className="shrink-0 p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700/80 transition-colors"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          <div className="hidden group-hover:flex items-center gap-0.5">
+            <button
+              onClick={() => { if (!lastText) return; window.electronAPI?.copyText?.(lastText); setMiniCopied(true); setTimeout(() => setMiniCopied(false), 1200); }}
+              disabled={!lastText}
+              title={t('app.copy')}
+              style={{ WebkitAppRegion: 'no-drag' }}
+              className={`shrink-0 p-1.5 rounded-lg transition-colors ${
+                !lastText
+                  ? 'text-gray-300 dark:text-gray-600 cursor-default'
+                  : miniCopied
+                    ? 'text-emerald-500'
+                    : 'text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700/80'
+              }`}
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => { try { window.electronAPI?.openSettingsWindow?.(); } catch (e) { /* ignore */ } }}
+              title={t('panel.settings')}
+              style={{ WebkitAppRegion: 'no-drag' }}
+              className="shrink-0 p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700/80 transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <button
             onClick={() => toggleMiniMode(false)}
             title={t('panel.miniExpand')}
             style={{ WebkitAppRegion: 'no-drag' }}
-            className="shrink-0 p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700/80 transition-colors"
+            className="shrink-0 p-1.5 rounded-lg text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700/80 transition-colors"
           >
             <Maximize2 className="w-4 h-4" />
           </button>
-          {/* 完全收起來：迷你浮窗原本沒有隱藏鈕，想徹底收掉得先放大再關，很煩。
-              收起後熱鍵（預設 Ctrl+Shift+Q）或托盤都能叫回來，錄音功能照常運作。 */}
+          {/* 完全收起來：收起後熱鍵（預設 Ctrl+Shift+Q）或托盤都能叫回來，錄音功能照常運作。 */}
           <button
             onClick={() => { try { window.electronAPI?.hideWindow?.(); } catch (e) { /* ignore */ } }}
             title={t('panel.miniHide')}

@@ -471,6 +471,7 @@ class WindowManager {
     win.setOpacity(0);
     setTimeout(() => {
       if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
       win.setResizable(true);
       if (enabled) {
         const wa = screen.getPrimaryDisplay().workArea;
@@ -484,19 +485,31 @@ class WindowManager {
           height: h,
         });
       } else {
-        // 展開：還原成縮之前的尺寸；若還原目標遺失或寬度不合理（曾被存成迷你尺寸），
-        // 退回正常面板寬度，保證大面板一定有足夠寬度，不會擠爛標題。
+        // 展開：還原成縮之前的尺寸；若還原目標遺失或寬度不合理（例如重啟後才展開），
+        // 退回正常面板尺寸並自動夾回螢幕工作區內，避免從右下角展開時掉出螢幕外。
         win.setMinimumSize(472, 470);
         const cur = win.getBounds();
+        const wa = screen.getDisplayMatching(cur).workArea;
         const ok = this._preMiniBounds && this._preMiniBounds.width > 320;
-        win.setBounds(ok ? this._preMiniBounds : { x: cur.x, y: cur.y, width: 472, height: 470 });
+        const w = ok ? Math.max(472, this._preMiniBounds.width) : 472;
+        const h = ok ? Math.max(470, this._preMiniBounds.height) : 470;
+        const rawX = ok ? this._preMiniBounds.x : cur.x;
+        const rawY = ok ? this._preMiniBounds.y : cur.y;
+        const x = Math.min(Math.max(rawX, wa.x), Math.max(wa.x, wa.x + wa.width - w));
+        const y = Math.min(Math.max(rawY, wa.y), Math.max(wa.y, wa.y + wa.height - h));
+        win.setBounds({ x, y, width: w, height: h });
       }
       win.setResizable(false);
+      if (!enabled) {
+        if (!win.isVisible()) win.show();
+        win.focus();
+      }
       try { win.webContents.invalidate(); } catch (e) { /* ignore */ }
       // 再給一個合成幀，確認新位置已畫好才淡回（還原成使用者設定的透明度，非寫死 1）。
       setTimeout(() => {
         if (!win || win.isDestroyed()) return;
         win.setOpacity(this._userOpacity != null ? this._userOpacity : 1);
+        if (!enabled) this._healMainBounds();
       }, 50);
     }, 110);
 

@@ -49,7 +49,17 @@ class TrayManager {
 
       // 设置点击事件
       this.tray.on("click", () => {
-        if (this.mainWindow) {
+        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+          if (this.mainWindow.isMinimized()) {
+            this.mainWindow.restore();
+          }
+          // 若目前在迷你浮窗模式，點系統匣直接展開回主視窗
+          if (this.windowManager?.isMini) {
+            try { this.windowManager.setMiniMode(false); } catch (e) { /* ignore */ }
+            this.mainWindow.show();
+            this.mainWindow.focus();
+            return;
+          }
           if (this.mainWindow.isVisible()) {
             this.mainWindow.hide();
           } else {
@@ -85,9 +95,12 @@ class TrayManager {
       {
         label: "顯示主視窗",
         click: () => {
+          if (this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isMinimized()) {
+            this.mainWindow.restore();
+          }
           // 若卡在迷你尺寸，先還原大小再顯示（救援）
           try { this.windowManager?.setMiniMode?.(false); } catch (e) { /* ignore */ }
-          if (this.mainWindow) {
+          if (this.mainWindow && !this.mainWindow.isDestroyed()) {
             this.mainWindow.show();
             this.mainWindow.focus();
           }
