@@ -1,0 +1,56 @@
+{
+  "appId": "com.speakslow.app",
+  "productName": "SpeakSlow",
+  "npmRebuild": false,
+  "publish": null,
+  "afterPack": "scripts/after-pack-prune-prebuilds.cjs",
+  "directories": {
+    "output": "dist"
+  },
+  "files": [
+    "main.js",
+    "preload.js",
+    "sherpa_server.py",
+    "text_processing.py",
+    "power_qos.py",
+    "package.json",
+    "node_modules/**/*",
+    "src/dist/**/*",
+    "src/helpers/**/*",
+    "src/utils/**/*",
+    "assets/**/*",
+    "!node_modules/.cache/**/*",
+    "!src/node_modules/**/*"
+  ],
+  "asarUnpack": [
+    "sherpa_server.py",
+    "text_processing.py",
+    "power_qos.py",
+    "node_modules/**/*better-sqlite3*/**/*",
+    "node_modules/**/*uiohook-napi*/**/*"
+  ],
+  "extraResources": [
+    {
+      "from": "build_pyi/dist/sherpa_server",
+      "to": "sherpa-backend"
+    }
+  ],
+  "win": {
+    "icon": "assets/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["arm64"]
+      }
+    ]
+  },
+  "nsis": {
+    "artifactName": "${productName}-Setup-arm64-lite.${ext}",
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "shortcutName": "聲聲慢",
+    "include": "build/installer.nsh"
+  }
+}
