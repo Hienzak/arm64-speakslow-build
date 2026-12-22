@@ -154,9 +154,17 @@ jobs:
             $tag = "win-arm64-v$pkgVer"
           }
           Write-Host "Publishing ARM64 assets to release tag: $tag"
+          $hasNotesFile = Test-Path "docs/RELEASE_NOTES.md"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
+            if ($hasNotesFile) {
+              gh release create $tag --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes-file docs/RELEASE_NOTES.md --latest
+            } else {
+              gh release create $tag --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($hasNotesFile) {
+            gh release edit $tag --notes-file docs/RELEASE_NOTES.md
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $files = Get-ChildItem dist\SpeakSlow-Setup-arm64*.exe | ForEach-Object { $_.FullName }

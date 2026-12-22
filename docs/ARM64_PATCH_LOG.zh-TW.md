@@ -2,7 +2,7 @@
 
 > 語言：**繁體中文** ｜ [English](ARM64_PATCH_LOG.md)
 
-基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 8 個地方：
+基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 9 個地方：
 
 | 編號 | 改動檔案 | 為什麼要改 | 實際做了什麼 |
 | :--- | :--- | :--- | :--- |
@@ -14,3 +14,4 @@
 | P6 | `.github/workflows/build-windows-arm64.yml`<br>`scripts/verify_arm64_pe.py` | 需要自動在 ARM64 環境打包，並確保裡面沒混到 x64 檔案 | 新增 `windows-11-arm` 自動建置流程，打包完自動掃過所有執行檔的 PE 檔頭，全部確認是 `0xAA64` 才發佈到 Releases |
 | P7 | `build/installer.nsh`<br>`electron-builder.win-arm64*.json` | `.gitignore` 原本把 `build/` 忽略掉導致 NSIS 找不到安裝腳本；另外 `elevate.exe` 用不到 | 強制把 `build/installer.nsh` 加進 git，並在 NSIS 設定加上 `packElevateHelper: false` |
 | P8 | `src/App.jsx`<br>`src/helpers/windowManager.js`<br>`src/helpers/tray.js` | 縮成右下角迷你浮窗後，放大鈕藏在 `drag` 區域與 `group-hover` 底下點不到；重開後展開也容易跑出螢幕外；點系統匣左鍵不會展開 | 改成只讓左側文字區拖曳、右側放大與隱藏鈕常駐顯示；展開時自動還原並把座標夾回螢幕範圍；點系統匣左鍵若在迷你或最小化狀態就直接展開主視窗 |
+| P9 | `build/installer.nsh`<br>`.github/workflows/build-windows-arm64.yml`<br>`docs/RELEASE_NOTES.md` | 曾裝過完整版的人直接用輕量版更新時，NSIS 清空舊安裝目錄會把裡面的 1 GB 模型刪掉；CI 發佈的 Release 說明太簡略 | 安裝程式清空舊目錄前，先用 `robocopy` 把原本的 `poc-sherpa` 模型保留到 `%APPDATA%\SpeakSlow\models\poc-sherpa`，以後更新直接裝輕量版免重抓；CI 發佈改讀 `docs/RELEASE_NOTES.md` 自動填寫完整中文更新說明 |
