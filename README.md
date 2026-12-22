@@ -60,8 +60,8 @@
    - 全程於 GitHub Actions `windows-11-arm` 建置，並對 `sherpa_server` 與整個 `win-arm64-unpacked` 執行遞迴 PE 檔頭驗證，確認所有 `.exe / .dll / .pyd / .node` 皆為原生 `ARM64 (0xAA64)`。
 
 詳細設計與補丁紀錄請見：
-- [docs/ARM64_PORT_PLAN.md](docs/ARM64_PORT_PLAN.md)
-- [docs/ARM64_PATCH_LOG.md](docs/ARM64_PATCH_LOG.md)
+- 移植設計計畫：[繁體中文](docs/ARM64_PORT_PLAN.zh-TW.md) ｜ [English](docs/ARM64_PORT_PLAN.md)
+- 補丁修改紀錄：[繁體中文](docs/ARM64_PATCH_LOG.zh-TW.md) ｜ [English](docs/ARM64_PATCH_LOG.md)
 
 ---
 

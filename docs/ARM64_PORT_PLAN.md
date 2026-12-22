@@ -1,5 +1,7 @@
 # ARM64 Port Plan: SpeakSlow (聲聲慢)
 
+> 🌐 Language: **English** | [繁體中文](ARM64_PORT_PLAN.zh-TW.md)
+
 - **Source**: `https://github.com/Jeffrey0117/SpeakSlow` | **Base Commit/Version**: `v1.0.41` (`b22f2c2`)
 - **Host Mode**: Current dev machine is `AMD64` (`Intel i7-10700F`); native Python/PyInstaller & Electron ARM64 packaging will execute on **Surface Pro 12 (Snapdragon X2 Plus, Native Windows 11 ARM64)** via Route 2.
 - **Feasibility**: 🟢 GREEN
