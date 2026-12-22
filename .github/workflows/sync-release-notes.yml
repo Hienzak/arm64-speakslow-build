@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - "docs/release-notes/*.md"
+      - ".github/workflows/sync-release-notes.yml"
 
 permissions:
   contents: write
@@ -21,13 +22,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
+          gh release list --repo "${{ github.repository }}"
           for file in docs/release-notes/*.md; do
             tag="$(basename "$file" .md)"
-            if gh release view "$tag" >/dev/null 2>&1; then
-              echo "Updating release notes for $tag from $file..."
-              gh release edit "$tag" --notes-file "$file"
-            else
-              echo "Skipping $tag (release does not exist)"
-            fi
+            echo "Updating release notes for $tag from $file..."
+            gh release edit "$tag" --repo "${{ github.repository }}" --notes-file "$file"
           done
