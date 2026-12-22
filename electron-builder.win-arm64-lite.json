@@ -48,6 +48,7 @@
     "artifactName": "${productName}-Setup-arm64-lite.${ext}",
     "oneClick": false,
     "perMachine": false,
+    "packElevateHelper": false,
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "shortcutName": "聲聲慢",
