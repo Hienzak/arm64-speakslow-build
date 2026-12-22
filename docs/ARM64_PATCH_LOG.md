@@ -1,13 +1,15 @@
-# Patch Log: SpeakSlow (聲聲慢)
+# Windows ARM64 Patch Log
 
-> 🌐 Language: **English / Bilingual** | [繁體中文](ARM64_PATCH_LOG.zh-TW.md)
+> Language: **English** | [繁體中文](ARM64_PATCH_LOG.zh-TW.md)
 
-| ID | File(s) | Blocker Fixed | Upstreamable? | Summary |
-| :--- | :--- | :--- | :---: | :--- |
-| P1 | `requirements.txt` | `opencc==1.4.2` 缺少 PyPI `win_arm64` wheel | Yes | 以 PEP 508 環境標記在 `win32` + `ARM64` 改裝純 Python `opencc-python-reimplemented==0.1.7`，其餘平台維持 `opencc==1.4.2`。 |
-| P2 | `src/helpers/updateManager.js` | 上游 `latest.yml` 僅含 x64，會把 ARM64 原生版自動覆寫回 x64 | Yes | 在 `process.platform === "win32" && process.arch === "arm64"` 時略過上游 x64 自動更新並記錄日誌。 |
-| P3 | `scripts/after-pack-prune-prebuilds.cjs` | `better-sqlite3` / `uiohook-napi` 同時攜帶多平台 `.node`，會殘留 `win32-x64` 二進位 | Yes | 新增 `electron-builder` `afterPack` hook，打包 Windows ARM64 時剔除非 `win32-arm64` 的 prebuilds 與非 `0xAA64` `.node`。 |
-| P4 | `electron-builder.win-arm64.json`, `electron-builder.win-arm64-lite.json`, `package.json` | 原本 Windows 打包設定無 ARM64 目標與專屬產物檔名 | Yes | 新增 Windows ARM64 完整版與 Lite 版打包設定（產出 `SpeakSlow-Setup-arm64.exe` / `SpeakSlow-Setup-arm64-lite.exe`、`publish: null`、解包 `uiohook-napi` 與 `power_qos.py`），並在 `package.json` 加入 `dist:win:arm64` 與 `build:win:arm64:lite`。 |
-| P5 | `scripts/build-backend.mjs` | 在 ARM64 主機若誤用 x64 Python 跑 PyInstaller 會靜默打包出 x64 後端 | Yes | 打包前印出 Python 架構；當設定 `SPEAKSLOW_REQUIRE_ARM64=1` 且 Python 非 `ARM64` 時立刻中止。 |
-| P6 | `.github/workflows/build-windows-arm64.yml`, `scripts/verify_arm64_pe.py` | 缺少 GitHub Actions `windows-11-arm` 雲端原生編譯與 PE 驗證管線 | Yes | 新增 `windows-11-arm` 雲端打包 workflow（支援手動觸發產出 Full / Lite ARM64 安裝檔、內建 `verify_arm64_pe.py` 100% `0xAA64` 硬驗證、並自動上傳至 Release 與 Artifacts）。 |
-| P7 | `build/installer.nsh`, `electron-builder.win-arm64*.json` | `.gitignore` 忽略 `build/` 且 NSIS 預設攜帶非必要 `elevate.exe` | Yes | 強制納入 `build/installer.nsh` 並設定 `"packElevateHelper": false`，確保 NSIS 打包順利且 `win-arm64-unpacked` 維持純淨原生 ARM64。 |
+Changes made on top of `Jeffrey0117/SpeakSlow v1.0.41` for native Windows 11 ARM64 packaging and execution:
+
+| ID | Files | Why | What Changed |
+| :--- | :--- | :--- | :--- |
+| P1 | `requirements.txt` | `opencc==1.4.2` has no `win_arm64` wheel on PyPI | Added a PEP 508 marker to install pure-Python `opencc-python-reimplemented==0.1.7` on `win32` + `ARM64`, leaving other platforms unchanged |
+| P2 | `src/helpers/updateManager.js` | Upstream `latest.yml` only serves x64 and would overwrite ARM64 installs | Skip auto-update on `win32` + `arm64` and log a notice |
+| P3 | `scripts/after-pack-prune-prebuilds.cjs` | `better-sqlite3` and `uiohook-napi` bundle x64/macOS/Linux `.node` files | Added an `afterPack` hook that deletes non-`win32-arm64` prebuilds before packaging |
+| P4 | `electron-builder.win-arm64.json`<br>`electron-builder.win-arm64-lite.json`<br>`package.json` | No Windows ARM64 packaging config upstream | Added separate full (`SpeakSlow-Setup-arm64.exe`) and lite (`SpeakSlow-Setup-arm64-lite.exe`) configs plus npm scripts without touching x64 configs |
+| P5 | `scripts/build-backend.mjs` | Running PyInstaller under x64 Python silently produces an x64 backend | Log Python architecture and abort if `SPEAKSLOW_REQUIRE_ARM64=1` is set on a non-ARM64 Python |
+| P6 | `.github/workflows/build-windows-arm64.yml`<br>`scripts/verify_arm64_pe.py` | Need automated native ARM64 builds with PE header checks | Added a `windows-11-arm` workflow that verifies every binary is `0xAA64` before publishing to Releases |
+| P7 | `build/installer.nsh`<br>`electron-builder.win-arm64*.json` | `.gitignore` ignored `build/` so NSIS couldn't find `installer.nsh`; `elevate.exe` is unused | Tracked `build/installer.nsh` in git and set `packElevateHelper: false` in the ARM64 NSIS configs |

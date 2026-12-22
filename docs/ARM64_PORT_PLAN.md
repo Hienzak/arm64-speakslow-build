@@ -1,25 +1,36 @@
-# ARM64 Port Plan: SpeakSlow (聲聲慢)
+# SpeakSlow Windows ARM64 Port Notes
 
-> 🌐 Language: **English** | [繁體中文](ARM64_PORT_PLAN.zh-TW.md)
+> Language: **English** | [繁體中文](ARM64_PORT_PLAN.zh-TW.md)
 
-- **Source**: `https://github.com/Jeffrey0117/SpeakSlow` | **Base Commit/Version**: `v1.0.41` (`b22f2c2`)
-- **Host Mode**: Current dev machine is `AMD64` (`Intel i7-10700F`); native Python/PyInstaller & Electron ARM64 packaging will execute on **Surface Pro 12 (Snapdragon X2 Plus, Native Windows 11 ARM64)** via Route 2.
-- **Feasibility**: 🟢 GREEN
-- **Upstream ARM64 Status**: No Windows ARM64 release, PR, or issue upstream (macOS `arm64.dmg` exists; Windows CI only builds `windows-latest` x64).
-- **Required Toolchains (on Surface Pro 12)**:
-  - Native Windows **ARM64** Python `3.11` or `3.12` (recommended; PyPI `win_arm64` wheels exist for `sherpa-onnx==2.0.1`, `numpy==2.3.5`, `aiohttp` stack, `pyinstaller==6.22.3` up to `cp314`)
-  - Native Windows **ARM64** Node.js `22 LTS` (or `20 LTS`) + npm
-  - **No Visual Studio C++ Build Tools / CMake required** (Option B uses pure-Python `opencc-python-reimplemented`, and `npm ci --ignore-scripts` uses bundled `win32-arm64` prebuilds for `better-sqlite3` and `uiohook-napi`).
-- **Detected Blockers & Minimal Fixes**:
-  1. **`opencc==1.4.2` lacks `win_arm64` PyPI wheel** (`requirements.txt`):
-     - Fix (User-approved Option B): Add PEP 508 environment markers in `requirements.txt` to keep `opencc==1.4.2` on non-Win-ARM64 platforms and install pure-Python `opencc-python-reimplemented==0.1.7` on `sys_platform == "win32" and platform_machine == "ARM64"`. Verified drop-in compatible with `text_processing.py` (`s2tw`, `tw2s`, UTF-8 dictionary loading).
-  2. **Silent x64 auto-update overwrite risk** (`src/helpers/updateManager.js`):
-     - Upstream `latest.yml` points to x64 `SpeakSlow-Setup.exe`. On Windows ARM64, `electron-updater` would silently download and overwrite the native ARM64 install with x64 on quit.
-     - Fix: Skip upstream auto-updater when `process.platform === "win32" && process.arch === "arm64"`, with an explicit log message.
-  3. **Multi-arch `.node` prebuild leakage** (`better-sqlite3@13.0.3`, `uiohook-napi@1.5.5`):
-     - Both packages ship `win32-x64` and `win32-arm64` `.node` binaries together; leaving `win32-x64` inside `app.asar.unpacked` violates pure-ARM64 PE hygiene and fails `verify_arm64_pe.py`.
-     - Fix: Add `scripts/after-pack-prune-prebuilds.cjs` `afterPack` hook + dedicated `electron-builder.win-arm64.json` / `electron-builder.win-arm64-lite.json` configs (outputting `SpeakSlow-Setup-arm64.exe` and `SpeakSlow-Setup-arm64-lite.exe` without mutating upstream x64 configs).
-  4. **Prism-pollution guard during PyInstaller backend build** (`scripts/build-backend.mjs`):
-     - PyInstaller cannot cross-compile architectures; running under an x64 Python on Surface Pro 12 would silently produce an x64 `sherpa_server.exe`.
-     - Fix: Log target Python architecture and enforce `platform.machine() == "ARM64"` whenever `SPEAKSLOW_REQUIRE_ARM64=1` is set.
-- **Swarm Recommendation**: Single-Agent (small, clean dependency & packaging port; no x86 SIMD/assembly translation required).
+This build is based on [Jeffrey0117/SpeakSlow](https://github.com/Jeffrey0117/SpeakSlow) `v1.0.41`. Upstream only publishes an x64 Windows installer, which runs under Prism emulation on ARM laptops. The goal here is a clean native Windows 11 ARM64 (`0xAA64`) build for devices like Surface Pro 12 / Snapdragon X.
+
+## Dependency Check
+
+Almost everything SpeakSlow needs already ships native Windows ARM64 binaries:
+
+- **Electron & build tools**: Electron 45, Vite, and Tailwind v4 native helpers all support `win32-arm64`.
+- **Node native addons**: `better-sqlite3` and `uiohook-napi` both bundle `win32-arm64.node` prebuilds inside their npm tarballs.
+- **Python ASR backend**: `sherpa-onnx`, `numpy`, `edge-tts` (including `aiohttp` and its C extensions), and `pyinstaller` all have official `win_arm64` wheels on PyPI.
+- **Win32 calls**: `clipboard.js` and `power_qos.py` use standard Win32 APIs and `IntPtr`, so no arch-specific fixes are needed.
+
+**The only package missing a `win_arm64` wheel is `opencc==1.4.2`.**
+
+## The 4 Actual Issues and How We Fixed Them
+
+1. **No `win_arm64` wheel for `opencc==1.4.2`**
+   SpeakSlow only uses `OpenCC('s2tw')` and `OpenCC('tw2s')`. Adding a PEP 508 platform marker in `requirements.txt` swaps in pure-Python `opencc-python-reimplemented==0.1.7` on Windows ARM64 only—no C++ toolchain required and zero changes to `text_processing.py`.
+
+2. **Auto-updater overwrites ARM64 with upstream x64**
+   15 seconds after launch, `electron-updater` checks upstream `latest.yml`, which only points to x64 `SpeakSlow-Setup.exe`. On `win32` + `arm64`, we skip auto-update in `updateManager.js` so native installs don't get silently replaced with x64.
+
+3. **Extra x64 / macOS / Linux `.node` files left in the package**
+   `better-sqlite3` and `uiohook-napi` ship all platform prebuilds together. An `afterPack` hook strips every non-`win32-arm64` prebuild, and `packElevateHelper: false` skips bundling the unused `elevate.exe`.
+
+4. **Preventing accidental x64 builds**
+   PyInstaller cannot cross-compile architectures. We build natively on GitHub Actions `windows-11-arm` and run `scripts/verify_arm64_pe.py` on every `.exe`, `.dll`, `.pyd`, and `.node` in both the PyInstaller backend and `dist/win-arm64-unpacked` before publishing.
+
+## Build Requirements
+
+- Native Windows ARM64 Python 3.12 (3.11–3.14 supported)
+- Native Windows ARM64 Node.js 22 LTS
+- **No Visual Studio C++ Build Tools or CMake needed** (`npm ci --ignore-scripts` uses bundled `win32-arm64` prebuilds).
