@@ -92,6 +92,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return () => ipcRenderer.removeListener("streaming-model-download-progress", handler);
   },
 
+  // SenseVoice 中英雙語離線模型管理
+  checkSenseVoiceModelFiles: () => ipcRenderer.invoke("check-sensevoice-model-files"),
+  downloadSenseVoiceModel: () => ipcRenderer.invoke("download-sensevoice-model"),
+  onSenseVoiceModelDownloadProgress: (callback) => {
+    const handler = (_event, progress) => callback(progress);
+    ipcRenderer.on("sensevoice-model-download-progress", handler);
+    return () => ipcRenderer.removeListener("sensevoice-model-download-progress", handler);
+  },
+
   // 模型文件管理
   checkModelFiles: () => ipcRenderer.invoke("check-model-files"),
   getDownloadProgress: () => ipcRenderer.invoke("get-download-progress"),

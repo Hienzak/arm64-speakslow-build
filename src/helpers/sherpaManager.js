@@ -548,12 +548,124 @@ class SherpaManager {
     return false;
   }
 
+  getSenseVoiceModelSpec() {
+    return this.getCoreModelSpecs().find((s) => s.id === "sensevoice");
+  }
+
+  getSenseVoiceModelSearchPaths() {
+    const spec = this.getSenseVoiceModelSpec();
+    const candidates = [];
+    if (process.resourcesPath) {
+      candidates.push(
+        path.join(process.resourcesPath, "sherpa-backend", "poc-sherpa", spec.folder)
+      );
+    }
+    try {
+      candidates.push(path.join(this.getDownloadedModelsRoot(), spec.folder));
+    } catch (e) {
+      // 非 Electron 測試環境略過
+    }
+    candidates.push(path.join(this.projectRoot, "poc-sherpa", spec.folder));
+    return candidates;
+  }
+
+  async checkSenseVoiceModelFiles() {
+    const spec = this.getSenseVoiceModelSpec();
+    const requiredFiles = [spec.keyFile, "tokens.txt"];
+    for (const candidate of this.getSenseVoiceModelSearchPaths()) {
+      const ok = requiredFiles.every((f) => fs.existsSync(path.join(candidate, f)));
+      if (ok) {
+        return {
+          success: true,
+          models_downloaded: true,
+          downloading: Boolean(this._senseVoiceDownloadPromise),
+          details: { model_path: candidate, missing_files: [] },
+        };
+      }
+    }
+    let targetPath = path.join(this.projectRoot, "poc-sherpa", spec.folder);
+    try {
+      targetPath = path.join(this.getDownloadedModelsRoot(), spec.folder);
+    } catch (e) { /* ignore */ }
+    return {
+      success: true,
+      models_downloaded: false,
+      downloading: Boolean(this._senseVoiceDownloadPromise),
+      details: { model_path: targetPath, missing_files: requiredFiles },
+    };
+  }
+
+  async downloadSenseVoiceModel(progressCallback = null) {
+    const existing = await this.checkSenseVoiceModelFiles();
+    if (existing.models_downloaded) {
+      progressCallback?.({ stage: "verifying", progress: 100 });
+      return { success: true, already_downloaded: true, model_path: existing.details.model_path };
+    }
+    if (this._senseVoiceDownloadPromise) {
+      if (progressCallback) {
+        this._senseVoiceProgressListeners = this._senseVoiceProgressListeners || new Set();
+        this._senseVoiceProgressListeners.add(progressCallback);
+      }
+      try {
+        return await this._senseVoiceDownloadPromise;
+      } finally {
+        if (progressCallback && this._senseVoiceProgressListeners) {
+          this._senseVoiceProgressListeners.delete(progressCallback);
+        }
+      }
+    }
+
+    const spec = this.getSenseVoiceModelSpec();
+    const listeners = (this._senseVoiceProgressListeners = new Set());
+    if (progressCallback) listeners.add(progressCallback);
+    const emit = (payload) => {
+      for (const fn of listeners) {
+        try { fn(payload); } catch (e) { /* ignore */ }
+      }
+    };
+
+    this._senseVoiceDownloadPromise = (async () => {
+      const root = this.getDownloadedModelsRoot();
+      await fs.promises.mkdir(root, { recursive: true });
+      const folderPath = path.join(root, spec.folder);
+      const tarPath = path.join(root, `${spec.folder}-${crypto.randomUUID()}.tar.bz2`);
+      try {
+        this.logger.info && this.logger.info(`下載中英雙語模型：${spec.label}`);
+        emit({ stage: "downloading", progress: 0 });
+        await this.downloadFile(spec.url, tarPath, (p) => {
+          emit({ stage: "downloading", progress: p?.progress ?? 0 });
+        });
+        emit({ stage: "extracting", progress: 100 });
+        await this.extractTarBz2(tarPath, root);
+        emit({ stage: "verifying", progress: 100 });
+        if (!fs.existsSync(path.join(folderPath, spec.keyFile))) {
+          throw new Error(`解壓後缺少關鍵檔案：${spec.folder}/${spec.keyFile}`);
+        }
+        this.logger.info && this.logger.info(`中英雙語模型下載完成：${folderPath}`);
+        return { success: true, model_path: folderPath };
+      } catch (e) {
+        this.logger.warn && this.logger.warn(`中英雙語模型下載失敗：${spec.label}`, { message: e.message });
+        return { success: false, error: e.message };
+      } finally {
+        await fs.promises.unlink(tarPath).catch(() => {});
+        this._senseVoiceDownloadPromise = null;
+        this._senseVoiceProgressListeners = null;
+      }
+    })();
+
+    return await this._senseVoiceDownloadPromise;
+  }
+
   // 背景補下載「非必要」模型（標點、快速模式、SenseVoice）。失敗只記 log，
   // 因為缺了仍可正常聽寫；下次啟動會再補齊。
   async _downloadOptionalModels(specs, root) {
     await fs.promises.mkdir(root, { recursive: true });
     for (const spec of specs) {
       try {
+        if (spec.id === "sensevoice") {
+          await this.downloadSenseVoiceModel(null);
+          continue;
+        }
         if (this._hasOptionalModel(spec, root)) continue;
         const tarPath = path.join(root, `${spec.folder}-${crypto.randomUUID()}.tar.bz2`);
         try {

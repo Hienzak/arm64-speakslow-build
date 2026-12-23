@@ -198,7 +198,7 @@ const HotwordsManager = ({ t }) => {
             {t?.("settings.hotwords.enable") || "啟用熱詞"}
           </span>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-            {t?.("settings.hotwords.enableDesc") || "開啟後熱詞會在辨識時生效"}
+            {t?.("settings.hotwords.enableDesc") || "離線（Paraformer / SenseVoice）與串流模式皆會生效"}
           </p>
         </div>
         <button
@@ -265,7 +265,7 @@ const HotwordsManager = ({ t }) => {
             value={newWord}
             onChange={(e) => setNewWord(e.target.value)}
             onKeyPress={handleKeyPress}
-            placeholder={t?.("settings.hotwords.placeholder") || "輸入新詞彙..."}
+            placeholder={t?.("settings.hotwords.placeholder") || "例如：台積電、FastAPI、聲聲慢..."}
             maxLength={32}
             disabled={hotwords.length >= 50}
             className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
@@ -285,7 +285,7 @@ const HotwordsManager = ({ t }) => {
       <div className="mb-4">
         <div className="flex items-center justify-between mb-2">
           <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
-            {t?.("settings.hotwords.score") || "熱詞強度"}
+            {t?.("settings.hotwords.score") || "熱詞強度（僅串流模式）"}
           </label>
           <span className="text-sm font-medium text-orange-600 dark:text-orange-400">
             {hotwordsScore.toFixed(1)} - {getScoreLabel(hotwordsScore)}
@@ -320,10 +320,10 @@ const HotwordsManager = ({ t }) => {
 
       {/* 使用說明 */}
       <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-        <p className="text-xs text-blue-700 dark:text-blue-300">
+        <p className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
           <strong>{t?.("settings.hotwords.tipTitle") || "使用提示"}：</strong>
           {t?.("settings.hotwords.tipContent") ||
-            "熱詞適合 2-10 個字的專有名詞。強度越高辨識優先度越高，但可能導致誤判。建議從中等強度開始調整。"}
+            "支援 2～32 字元，可直接輸入繁體中文或英文（不用加空格）。離線模式下：中文 3 字以上會修同音錯字、2 字需聲調相符防誤傷、英文會自動修正大小寫與被拆開的空白；「熱詞強度」拉桿僅影響串流模式。"}
         </p>
       </div>
     </div>

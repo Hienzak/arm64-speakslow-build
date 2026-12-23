@@ -119,6 +119,10 @@ const SettingsPage = () => {
   const [streamingModelDownloading, setStreamingModelDownloading] = useState(false);
   const [streamingModelProgress, setStreamingModelProgress] = useState(0);
   const [streamingModelPhase, setStreamingModelPhase] = useState(null);
+  const [senseVoiceStatus, setSenseVoiceStatus] = useState(null);
+  const [senseVoiceDownloading, setSenseVoiceDownloading] = useState(false);
+  const [senseVoiceProgress, setSenseVoiceProgress] = useState(0);
+  const [senseVoicePhase, setSenseVoicePhase] = useState(null);
   const [testResult, setTestResult] = useState(null);
   const [micDevices, setMicDevices] = useState([]); // 可選的麥克風清單
   const [runtimeInfo, setRuntimeInfo] = useState(null);
@@ -184,6 +188,87 @@ const SettingsPage = () => {
       cleanup?.();
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSenseVoiceStatus = async () => {
+      try {
+        if (!window.electronAPI?.checkSenseVoiceModelFiles) return;
+        const status = await window.electronAPI.checkSenseVoiceModelFiles();
+        if (!cancelled) {
+          setSenseVoiceStatus(status);
+          if (status?.downloading) {
+            setSenseVoiceDownloading(true);
+            setSenseVoicePhase('downloading');
+            // 若啟動時背景已在抓 SenseVoice，掛接同一個 Promise 接收進度與完成通知
+            window.electronAPI?.downloadSenseVoiceModel?.()
+              .then(() => window.electronAPI?.checkSenseVoiceModelFiles?.())
+              .then((next) => {
+                if (!cancelled && next) setSenseVoiceStatus(next);
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (!cancelled) {
+                  setSenseVoiceDownloading(false);
+                  setSenseVoicePhase(null);
+                  setSenseVoiceProgress(0);
+                }
+              });
+          }
+        }
+      } catch (e) {
+        if (!cancelled) setSenseVoiceStatus(null);
+      }
+    };
+    loadSenseVoiceStatus();
+    const cleanup = window.electronAPI?.onSenseVoiceModelDownloadProgress?.((progress) => {
+      if (progress?.stage) {
+        setSenseVoicePhase(progress.stage);
+      }
+      if (progress?.progress != null) {
+        setSenseVoiceProgress(progress.progress);
+      }
+    });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, []);
+
+  const handleDownloadSenseVoice = async () => {
+    if (senseVoiceDownloading || !window.electronAPI?.downloadSenseVoiceModel) return;
+    const SV_TOAST = 'sensevoice-model-download';
+    setSenseVoiceDownloading(true);
+    setSenseVoiceProgress(0);
+    setSenseVoicePhase('downloading');
+    toast.loading(t('settings.sensevoiceModelDownloading'), { id: SV_TOAST });
+    try {
+      const result = await window.electronAPI.downloadSenseVoiceModel();
+      const nextStatus = await window.electronAPI?.checkSenseVoiceModelFiles?.();
+      setSenseVoiceStatus(nextStatus || null);
+      if (result?.success) {
+        toast.success(t('settings.sensevoiceModelReady'), { id: SV_TOAST });
+      } else {
+        toast.error(
+          t('settings.sensevoiceModelDownloadFailed', {
+            error: result?.error || t('settings.testFailedDesc'),
+          }),
+          { id: SV_TOAST }
+        );
+      }
+    } catch (error) {
+      toast.error(
+        t('settings.sensevoiceModelDownloadFailed', {
+          error: error?.message || t('settings.testFailedDesc'),
+        }),
+        { id: SV_TOAST }
+      );
+    } finally {
+      setSenseVoiceDownloading(false);
+      setSenseVoicePhase(null);
+      setSenseVoiceProgress(0);
+    }
+  };
 
   // 列出可選的麥克風（已授權的話會有名稱；沒授權則只有編號）
   useEffect(() => {
@@ -910,6 +995,11 @@ const SettingsPage = () => {
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                       {t('settings.autoLineBreakDesc')}
                     </p>
+                    {settings.asr_profile === 'sensevoice' && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+                        {t('settings.autoLineBreakSensevoiceHint')}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -984,32 +1074,74 @@ const SettingsPage = () => {
                   </div>
                 )}
 
-                {/* 效能模式：標準（最準）/ 快速（弱 CPU 機器） */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                      {t('settings.asrProfile')}
-                    </label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                      {t('settings.asrProfileDesc')}
-                    </p>
+                {/* 語音辨識模型：標準（Paraformer 純中文）/ 中英雙語（SenseVoice）/ 快速（弱電腦） */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        {t('settings.asrProfile')}
+                      </label>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                        {t('settings.asrProfileDesc')}
+                      </p>
+                    </div>
+                    <select
+                      value={settings.asr_profile || 'standard'}
+                      onChange={async (e) => {
+                        const v = e.target.value;
+                        handleInputChange('asr_profile', v);
+                        if (window.electronAPI) {
+                          await window.electronAPI.setSetting('asr_profile', v);
+                        }
+                        if (v === 'sensevoice') {
+                          const latest = await window.electronAPI?.checkSenseVoiceModelFiles?.().catch(() => null);
+                          if (latest) setSenseVoiceStatus(latest);
+                          if (latest && !latest.models_downloaded) {
+                            handleDownloadSenseVoice();
+                            return;
+                          }
+                        }
+                        toast.success(t('settings.asrProfileChanged'));
+                      }}
+                      className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shrink-0"
+                    >
+                      <option value="standard">{t('settings.asrProfileStandard')}</option>
+                      <option value="sensevoice">{t('settings.asrProfileSensevoice')}</option>
+                      <option value="fast">{t('settings.asrProfileFast')}</option>
+                    </select>
                   </div>
-                  <select
-                    value={settings.asr_profile || 'standard'}
-                    onChange={async (e) => {
-                      const v = e.target.value;
-                      handleInputChange('asr_profile', v);
-                      if (window.electronAPI) {
-                        await window.electronAPI.setSetting('asr_profile', v);
-                      }
-                      toast.success(t('settings.asrProfileChanged'));
-                    }}
-                    className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                  >
-                    <option value="standard">{t('settings.asrProfileStandard')}</option>
-                    <option value="sensevoice">{t('settings.asrProfileSensevoice')}</option>
-                    <option value="fast">{t('settings.asrProfileFast')}</option>
-                  </select>
+
+                  {/* SenseVoice 模型狀態與手動下載列（選取 SenseVoice 或正在下載時顯示） */}
+                  {(settings.asr_profile === 'sensevoice' || senseVoiceDownloading) && senseVoiceStatus && (
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-700/40 border border-gray-200 dark:border-gray-600/60">
+                      <p className={`text-xs ${
+                        senseVoiceDownloading
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : senseVoiceStatus.models_downloaded
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                      }`}>
+                        {senseVoicePhase === 'extracting'
+                          ? t('settings.sensevoiceModelExtracting')
+                          : senseVoicePhase === 'verifying'
+                            ? t('settings.sensevoiceModelVerifying')
+                            : senseVoiceDownloading
+                              ? t('settings.sensevoiceModelDownloadingProgress', { progress: Math.round(senseVoiceProgress) })
+                              : senseVoiceStatus.models_downloaded
+                                ? t('settings.sensevoiceModelPresent')
+                                : t('settings.sensevoiceModelMissing')}
+                      </p>
+                      {!senseVoiceStatus.models_downloaded && !senseVoiceDownloading && (
+                        <button
+                          type="button"
+                          onClick={handleDownloadSenseVoice}
+                          className="px-2.5 py-1 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white transition-colors shrink-0"
+                        >
+                          {t('settings.sensevoiceModelDownloadBtn')}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* 主控台輸入方式：自動 / 一律逐字打字 / 一律貼上（僅 Windows 有作用，故僅 Windows 顯示） */}

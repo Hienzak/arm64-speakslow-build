@@ -300,7 +300,12 @@ export const HistoryView = () => {
     setRetranscribingId(id);
     setRetranscribingModel(model || 'paraformer');
     try {
-      const opts = model === 'whisper' ? { model: 'whisper' } : {};
+      const opts =
+        model === 'whisper'
+          ? { model: 'whisper' }
+          : model === 'sensevoice'
+            ? { profile: 'sensevoice' }
+            : {};
       const res = await window.electronAPI.retranscribeTranscription(id, opts);
       if (res?.success) {
         const prevText = transcriptions.find(it => it.id === id)?.text || '';
@@ -308,7 +313,12 @@ export const HistoryView = () => {
           prev.map(it => (it.id === id ? { ...it, text: res.text, processed_text: null } : it))
         );
         const same = (res.text || '').trim() === prevText.trim();
-        const prefix = model === 'whisper' ? 'Whisper ' : '';
+        const prefix =
+          model === 'whisper'
+            ? 'Whisper '
+            : model === 'sensevoice'
+              ? 'SenseVoice '
+              : '';
         const tip = document.createElement('div');
         tip.textContent = prefix + (same ? t('history.retranscribe.doneSame') : t('history.retranscribe.doneUpdated'));
         tip.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#10b981;color:#fff;padding:8px 16px;border-radius:9999px;font-size:13px;z-index:9999';
@@ -468,6 +478,19 @@ export const HistoryView = () => {
                             fill="none" stroke="currentColor" viewBox="0 0 24 24"
                           >
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                          </svg>
+                        </button>
+                        <button
+                          onClick={() => handleRetranscribe(item.id, 'sensevoice')}
+                          disabled={retranscribingId === item.id}
+                          className="p-2 hover:bg-teal-100 dark:hover:bg-teal-900/30 rounded-lg transition-colors disabled:opacity-50"
+                          title={t('history.retranscribe.sensevoice')}
+                        >
+                          <svg
+                            className={`w-4 h-4 text-teal-600 dark:text-teal-400 ${retranscribingId === item.id && retranscribingModel === 'sensevoice' ? 'animate-spin' : ''}`}
+                            fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                          >
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
                           </svg>
                         </button>
                         <button

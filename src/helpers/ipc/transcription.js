@@ -213,6 +213,28 @@ module.exports = function register(ctx) {
     }
   });
 
+  ipcMain.handle("check-sensevoice-model-files", async () => {
+    try {
+      return await ctx.sherpaManager.checkSenseVoiceModelFiles();
+    } catch (error) {
+      ctx.logger.error("檢查 SenseVoice 模型失敗:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle("download-sensevoice-model", async (event) => {
+    try {
+      return await ctx.sherpaManager.downloadSenseVoiceModel((progress) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send("sensevoice-model-download-progress", progress);
+        }
+      });
+    } catch (error) {
+      ctx.logger.error("下載 SenseVoice 模型失敗:", error);
+      return { success: false, error: error.message };
+    }
+  });
+
   // 重新辨識：用保存的原始錄音重跑，更新該筆文字
   ipcMain.handle("retranscribe-transcription", async (event, id, options = {}) => {
     try {
