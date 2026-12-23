@@ -10,7 +10,7 @@ Almost everything SpeakSlow needs already ships native Windows ARM64 binaries:
 
 - **Electron & build tools**: Electron 45, Vite, and Tailwind v4 native helpers all support `win32-arm64`.
 - **Node native addons**: `better-sqlite3` and `uiohook-napi` both bundle `win32-arm64.node` prebuilds inside their npm tarballs.
-- **Python ASR backend**: `sherpa-onnx`, `numpy`, `edge-tts` (including `aiohttp` and its C extensions), and `pyinstaller` all have official `win_arm64` wheels on PyPI.
+- **Python ASR backend**: `sherpa-onnx`, `numpy`, `edge-tts` (including `aiohttp` and its C extensions), and `pyinstaller` all have official `win_arm64` wheels on PyPI; `pypinyin==0.56.0` (added in `v1.0.41-arm64.4` for offline hotwords) is a pure-Python wheel, and `SenseVoiceSmall` is natively supported by `sherpa-onnx==2.0.1`.
 - **Win32 calls**: `clipboard.js` and `power_qos.py` use standard Win32 APIs and `IntPtr`, so no arch-specific fixes are needed.
 
 **The only package missing a `win_arm64` wheel is `opencc==1.4.2`.**

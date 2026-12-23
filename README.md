@@ -10,8 +10,9 @@
 
 ![Arch](https://img.shields.io/badge/Windows-ARM64%20Native%20(0xAA64)-0078D6)
 ![Base](https://img.shields.io/badge/Upstream-SpeakSlow%20v1.0.41-green)
-![ASR](https://img.shields.io/badge/ASR-sherpa--onnx%20win__arm64-orange)
-![License](https://img.shields.io/badge/License-Apache--2.0-blue)
+![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.4-blue)
+![ASR](https://img.shields.io/badge/ASR-Paraformer%20%2B%20SenseVoice-orange)
+![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey)
 
 </div>
 
@@ -27,12 +28,12 @@
 
 ## 下載安裝檔
 
-直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載：
+直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.4`**：
 
-| 版本 | 檔名 | 差別 |
+| 版本 | 檔名 | 適用對象與說明 |
 | :--- | :--- | :--- |
-| **完整離線版** | `SpeakSlow-Setup-arm64.exe` | 已經包好全部中文語音、中英雙語（SenseVoice）與標點模型，裝完就能離線用（約 1.33 GB） |
-| **輕量版 (Lite)** | `SpeakSlow-Setup-arm64-lite.exe` | 安裝檔小很多（約 168 MB）；第一次裝會自動抓模型，**如果先前已裝過完整版，從 `v1.0.41-arm64.3` 起直接用輕量版覆蓋更新會自動保留原本的模型、並在背景補抓新增模型，不用重抓整包** |
+| **輕量版 (Lite)** | `SpeakSlow-Setup-arm64-lite.exe`（約 168 MB） | **已裝過舊版完整版想升級的人（推薦）**——安裝程式會自動把舊模型搬到 `%APPDATA%\SpeakSlow\models\poc-sherpa` 保留，啟動後只在背景補抓新增模型，不用重抓整包 |
+| **完整離線版** | `SpeakSlow-Setup-arm64.exe`（約 1.33 GB） | **全新安裝**——已內建全部中文語音、中英雙語（`SenseVoiceSmall`）與標點模型，裝完即可離線使用 |
 
 ### 怎麼確認真的跑在原生 ARM64？
 1. 雙擊安裝（如果 Windows SmartScreen 跳藍窗，點「其他資訊」→「仍要執行」）。
@@ -43,12 +44,30 @@
 
 ## 跟原版 `v1.0.41` 差在哪？
 
-只動了讓 Windows ARM64 能乾淨打包跟正常執行的部分，原本的功能沒改：
+### Windows ARM64 原生相容改動
+1. **簡繁轉換改用純 Python 版**：`opencc==1.4.2` 在 PyPI 上沒有 `win_arm64` 預編譯檔，因此在 Windows ARM64 改裝寫法相容的 `opencc-python-reimplemented==0.1.7`（其他系統照舊）。
+2. **關掉 ARM64 的自動更新**：上游的自動更新只會抓 x64 安裝檔，不關掉的話裝完沒多久就會被蓋回 x64 模擬版。
+3. **清掉別平台的 `.node` 原生檔**：打包時透過 `afterPack` 刪掉 `better-sqlite3` 與 `uiohook-napi` 裡的 x64 / Mac / Linux `.node`，並關掉用不到的 NSIS `elevate.exe`。
+4. **獨立 ARM64 打包與 PE 檔頭驗證**：全程在 `windows-11-arm` 編譯，每次打包完都跑 `verify_arm64_pe.py` 掃過全部 `.exe / .dll / .pyd / .node`，確認 100% 都是 `ARM64 (0xAA64)` 才發佈。
 
-1. **簡繁轉換改用純 Python 版**：`opencc==1.4.2` 在 PyPI 上沒有 `win_arm64` 預編譯檔，所以在 Windows ARM64 改裝寫法相容的 `opencc-python-reimplemented==0.1.7`（其他系統照舊）。
-2. **關掉 ARM64 的自動更新**：上游的自動更新只會抓 x64 安裝檔，不關掉的話裝完 ARM64 沒多久就會被蓋回 x64 模擬版。
-3. **清掉別平台的 `.node` 原生檔**：`better-sqlite3` 跟 `uiohook-napi` 套件裡同時塞了 x64、Mac、Linux 的 `.node`，打包時自動刪掉非 `win32-arm64` 的檔案，順便關掉用不到的 `elevate.exe`。
-4. **獨立的 ARM64 打包設定與自動驗證**：新增 `SpeakSlow-Setup-arm64.exe` / `-lite.exe` 的打包腳本與 `windows-11-arm` CI，每次打包完都會用 `verify_arm64_pe.py` 掃過全部 `.exe / .dll / .pyd / .node`，確認 100% 都是 `ARM64 (0xAA64)` 才發佈。
+### 實機使用後補上的功能與修正
+5. **離線模式吃得到熱詞（`v1.0.41-arm64.4`）**：加入純 Python `pypinyin==0.56.0`，在離線辨識完成後自動套用你在設定頁存的熱詞（3 字以上無聲調同音修正、2 字帶聲調防誤傷、英文大小寫與拆空白修復，支援 `C++` / `Next.js` 等符號），並把熱詞上限放寬到 32 字元。
+6. **新增中英雙語模型 `SenseVoiceSmall`（`v1.0.41-arm64.4`）**：設定頁「效能模式」新增 **`中英雙語（SenseVoice）`**（預設仍維持原本 `標準（Paraformer 純中文）`，可隨時切換對比）；走 SenseVoice 時自動跳過 `ct-transformer` 標點，模型缺檔會自動退回 Paraformer 並在背景補抓。
+7. **裝過完整版後，往後升級只裝輕量版（`v1.0.41-arm64.3`）**：NSIS 安裝腳本清空舊目錄前會自動把舊完整版的 `poc-sherpa` 模型備份到 `%APPDATA%\SpeakSlow\models\poc-sherpa`，以後更新下載 168 MB 輕量版即可。
+8. **修正右下角迷你浮窗無法放大（`v1.0.41-arm64.2`）**：右側「放大（⤢）」與「隱藏（×）」鈕常駐可見（滑鼠與 Surface 觸控都點得到），展開時自動夾回螢幕範圍，點系統匣左鍵也可直接展開主視窗。
+
+---
+
+## 版本更新紀錄
+
+所有版本皆以獨立 tag 與獨立 Release 保留，不會覆蓋舊版，隨時可重裝舊版回退：
+
+| 版本 | 重點更新 | 詳細說明 |
+| :--- | :--- | :--- |
+| **`v1.0.41-arm64.4`** | 新增離線模式熱詞後處理（`pypinyin`）、接入 `SenseVoiceSmall` 中英雙語離線模型與背景自動補抓、逐模型尋檔不互搶、熱詞上限放寬到 32 字元 | [更新說明](docs/release-notes/v1.0.41-arm64.4.md) |
+| **`v1.0.41-arm64.3`** | 輕量版覆蓋更新舊完整版時自動保留原本 1 GB 模型至 AppData、CI 自動帶入完整繁中 Release 說明 | [更新說明](docs/release-notes/v1.0.41-arm64.3.md) |
+| **`v1.0.41-arm64.2`** | 修正右下角迷你浮窗按鈕被拖曳區藏住無法放大、展開掉出螢幕外與系統匣左鍵不展開問題 | [更新說明](docs/release-notes/v1.0.41-arm64.2.md) |
+| **`v1.0.41-arm64.1`** | 首版 Windows 11 ARM64（`0xAA64`）原生建置與 PE 驗證發佈 | [更新說明](docs/release-notes/v1.0.41-arm64.1.md) |
 
 詳細筆記跟每一筆改動可以看這裡：
 - 移植筆記：[繁體中文](docs/ARM64_PORT_PLAN.zh-TW.md) ｜ [English](docs/ARM64_PORT_PLAN.md)

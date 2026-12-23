@@ -50,7 +50,7 @@ jobs:
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --repo "$REPO" \
-              --target 7ed392f \
+              --verify-tag \
               --title "SpeakSlow $TAG (Native Windows ARM64)" \
               --notes-file docs/release-notes/v1.0.41-arm64.4.md \
               --latest

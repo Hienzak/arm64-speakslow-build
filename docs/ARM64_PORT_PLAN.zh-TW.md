@@ -10,7 +10,7 @@
 
 - **前端與桌面殼**：Electron 45、Vite、Tailwind v4 的原生建置工具都有 `win32-arm64` 版。
 - **Node 原生模組**：`better-sqlite3`（存歷史紀錄）和 `uiohook-napi`（全域熱鍵）的套件裡都已經內附 `win32-arm64.node`。
-- **Python 語音後端**：`sherpa-onnx`、`numpy`、`edge-tts`（含 `aiohttp` 相關套件）和 `pyinstaller` 在 PyPI 上都有現成的 `win_arm64` wheel。
+- **Python 語音後端**：`sherpa-onnx`、`numpy`、`edge-tts`（含 `aiohttp` 相關套件）和 `pyinstaller` 在 PyPI 上都有現成的 `win_arm64` wheel；另外 `v1.0.41-arm64.4` 加入的離線熱詞拼音套件 `pypinyin==0.56.0` 為純 Python wheel（無編譯風險），`SenseVoiceSmall` 也直接由 `sherpa-onnx==2.0.1` 原生支援。
 - **系統呼叫**：`clipboard.js` 和 `power_qos.py` 呼叫的都是標準 Win32 API，架構無關，不用改。
 
 **唯一缺 Windows ARM64 預編譯檔的套件只有 `opencc==1.4.2`**。
