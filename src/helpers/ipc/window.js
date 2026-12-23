@@ -222,53 +222,6 @@ module.exports = function register(ctx) {
     } catch (e) { /* 提示失敗不影響主流程 */ }
   });
 
-  // 使用統計：登入 / 登出 / 立刻上傳一次 / 查狀態
-  ipcMain.handle("stats-login", async () => {
-    try {
-      const { startLogin } = require("../loginFlow");
-      const { isAllowedEndpoint, DEFAULT_ENDPOINT } = require("../statsReporter");
-      const { shell } = require("electron");
-      let baseUrl = ctx.databaseManager?.getSetting?.("stats_endpoint", DEFAULT_ENDPOINT) || DEFAULT_ENDPOINT;
-      // 這個值會被接成登入網址丟進 shell.openExternal（＝交給作業系統照 scheme 開）。
-      // 不是 https（或本機 http）就退回預設，別讓一個被改掉的設定值變成
-      // 「用系統預設程式開任意東西」的入口。
-      try {
-        if (!isAllowedEndpoint(new URL(baseUrl))) baseUrl = DEFAULT_ENDPOINT;
-      } catch (e) {
-        baseUrl = DEFAULT_ENDPOINT;
-      }
-      const r = await startLogin({ baseUrl, shell, logger: ctx.logger });
-      ctx.databaseManager.setSetting("letmeuse_token", r.token);
-      ctx.databaseManager.setSetting("letmeuse_name", r.name || "");
-      return { success: true, name: r.name || "", email: r.email || "" };
-    } catch (error) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle("stats-logout", async () => {
-    try {
-      ctx.databaseManager.setSetting("letmeuse_token", null);
-      ctx.databaseManager.setSetting("letmeuse_name", "");
-      return { success: true };
-    } catch (error) { return { success: false, error: error.message }; }
-  });
-
-  ipcMain.handle("stats-upload-now", async () => {
-    try { return (await ctx.statsReporter?.uploadOnce?.()) || { skipped: "unavailable" }; }
-    catch (error) { return { ok: false, error: error.message }; }
-  });
-
-  ipcMain.handle("stats-status", async () => {
-    try {
-      return {
-        loggedIn: !!ctx.databaseManager?.getSetting?.("letmeuse_token", null),
-        name: ctx.databaseManager?.getSetting?.("letmeuse_name", "") || "",
-        enabled: ctx.databaseManager?.getSetting?.("stats_upload_enabled", false) === true,
-      };
-    } catch (error) { return { loggedIn: false, name: "", enabled: false }; }
-  });
-
   // 新手教學視窗
   ipcMain.handle("open-onboarding", async () => {
     try { await ctx.windowManager.createOnboardingWindow(); return { success: true }; }
