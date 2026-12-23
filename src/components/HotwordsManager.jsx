@@ -79,8 +79,8 @@ const HotwordsManager = ({ t }) => {
       return;
     }
 
-    if (word.length > 10) {
-      toast.error(t?.("settings.hotwords.tooLong") || "熱詞不應超過 10 個字元");
+    if (word.length > 32) {
+      toast.error(t?.("settings.hotwords.tooLong") || "熱詞不應超過 32 個字元");
       return;
     }
 
@@ -266,7 +266,7 @@ const HotwordsManager = ({ t }) => {
             onChange={(e) => setNewWord(e.target.value)}
             onKeyPress={handleKeyPress}
             placeholder={t?.("settings.hotwords.placeholder") || "輸入新詞彙..."}
-            maxLength={10}
+            maxLength={32}
             disabled={hotwords.length >= 50}
             className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
           />

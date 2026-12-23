@@ -2,7 +2,7 @@
 
 > 語言：**繁體中文** ｜ [English](ARM64_PATCH_LOG.md)
 
-基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 9 個地方：
+基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 11 個地方：
 
 | 編號 | 改動檔案 | 為什麼要改 | 實際做了什麼 |
 | :--- | :--- | :--- | :--- |
@@ -15,3 +15,5 @@
 | P7 | `build/installer.nsh`<br>`electron-builder.win-arm64*.json` | `.gitignore` 原本把 `build/` 忽略掉導致 NSIS 找不到安裝腳本；另外 `elevate.exe` 用不到 | 強制把 `build/installer.nsh` 加進 git，並在 NSIS 設定加上 `packElevateHelper: false` |
 | P8 | `src/App.jsx`<br>`src/helpers/windowManager.js`<br>`src/helpers/tray.js` | 縮成右下角迷你浮窗後，放大鈕藏在 `drag` 區域與 `group-hover` 底下點不到；重開後展開也容易跑出螢幕外；點系統匣左鍵不會展開 | 改成只讓左側文字區拖曳、右側放大與隱藏鈕常駐顯示；展開時自動還原並把座標夾回螢幕範圍；點系統匣左鍵若在迷你或最小化狀態就直接展開主視窗 |
 | P9 | `build/installer.nsh`<br>`.github/workflows/build-windows-arm64.yml`<br>`docs/RELEASE_NOTES.md` | 曾裝過完整版的人直接用輕量版更新時，NSIS 清空舊安裝目錄會把裡面的 1 GB 模型刪掉；CI 發佈的 Release 說明太簡略 | 安裝程式清空舊目錄前，先用 `robocopy` 把原本的 `poc-sherpa` 模型保留到 `%APPDATA%\SpeakSlow\models\poc-sherpa`，以後更新直接裝輕量版免重抓；CI 發佈改讀 `docs/RELEASE_NOTES.md` 自動填寫完整中文更新說明 |
+| P10 | `requirements.txt`<br>`scripts/build-backend.mjs`<br>`text_processing.py`<br>`sherpa_server.py`<br>`src/components/HotwordsManager.jsx`<br>`test/test_offline_hotwords.py` | 離線辨識（Paraformer / SenseVoice）原本不支援 `hotwords_file`，設定頁加的熱詞平常根本沒生效；熱詞上限 10 字元也擋掉較長的英文詞 | 加上純 Python `pypinyin==0.56.0`，在繁簡轉換後用使用者自己的 `hotwords.txt` 做後處理（3 字以上無聲調拼音、2 字帶聲調防誤改、英文自動修正大小寫與被拆開的空白，平均 <1 ms）；熱詞上限放寬到 32 字元並補上單元測試 |
+| P11 | `sherpa_server.py`<br>`src/helpers/sherpaManager.js`<br>`src/settings.jsx`<br>`src/i18n/*.js`<br>`download_all_models.py`<br>`electron-builder.win-arm64.json`<br>`test/core-model-specs.test.js` | 預設 Paraformer 偏純中文、中英夾雜容易掉字；另外模型分放在安裝目錄與 AppData 時原本會互相遮蔽，舊版升級也不會自動補抓新模型 | 接入 `SenseVoiceSmall`（`language="auto"`、`use_itn=True`，自動跳過 `ct-transformer` 標點與 `_apply_pause_breaks`，缺檔退回 Paraformer）；改為逐個模型找路徑，啟動後在背景自動補抓 SenseVoice 模型；設定頁新增「中英雙語（SenseVoice）」選項（預設仍維持 `standard`） |

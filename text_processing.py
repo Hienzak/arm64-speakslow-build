@@ -560,3 +560,221 @@ def clean_transcript(text):
     return text
 
 
+# =========================================================================
+# 離線熱詞後處理（Paraformer / SenseVoice 原生不支援 hotwords_file）
+# - 中文熱詞 ≥ 3 字：無聲調拼音滑動視窗比對（防同音誤辨，如 台機電 → 台積電）
+# - 中文熱詞 = 2 字：帶聲調精準拼音比對（降低誤蓋日常雙字詞風險）
+# - 英文／中英夾雜熱詞：不分大小寫、容忍 ASR 拆空白（如 fast api → FastAPI），
+#   並以非英數邊界保護（支援 C++、Next.js 等含符號詞）
+# =========================================================================
+
+try:
+    from pypinyin import lazy_pinyin as _lazy_pinyin, Style as _PinyinStyle
+except Exception:
+    _lazy_pinyin = None
+    _PinyinStyle = None
+
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_CJK_SPACED_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
+_ASCII_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|\d+|[^\sA-Za-z0-9]+")
+_HOTWORD_INDEX_CACHE = {"key": None, "value": None}
+
+
+def _normalize_hotword(word):
+    w = (word or "").strip()
+    if not w:
+        return ""
+    # 相容舊版 Zipformer 格式（如「声 声 慢」或「台 積 電」）：收掉中文字之間的空白
+    w = _CJK_SPACED_RE.sub("", w)
+    return w
+
+
+def _build_ascii_hotword_regex(word):
+    """將英文/符號熱詞轉為不分大小寫且容忍拆空白的 regex 片段。"""
+    parts = re.split(r"\s+", word.strip())
+    seg_patterns = []
+    for part in parts:
+        tokens = _ASCII_TOKEN_RE.findall(part)
+        if not tokens:
+            continue
+        piece = ""
+        for idx, tok in enumerate(tokens):
+            if idx == 0:
+                piece = re.escape(tok)
+                continue
+            prev = tokens[idx - 1]
+            # 像 Next.js / Node.js：模型常把點唸成空白（"next js"），同時匹配 next.js 與 next js
+            if tok == "." and idx + 1 < len(tokens):
+                piece += r"(?:\s*\.\s*|\s+)"
+            elif prev == ".":
+                piece += re.escape(tok)
+            else:
+                piece += r"\s*" + re.escape(tok)
+        seg_patterns.append(piece)
+    if not seg_patterns:
+        return None
+    inner = r"\s*".join(seg_patterns)
+    return rf"(?<![A-Za-z0-9]){inner}(?![A-Za-z0-9])"
+
+
+def _build_mixed_hotword_regex(word):
+    """中英夾雜熱詞（如 GPT模型、3D列印）：英文段不分大小寫、容忍中英交界空白。"""
+    chunks = re.findall(r"[\u4e00-\u9fff]+|[^\u4e00-\u9fff\s]+", word)
+    if not chunks:
+        return None
+    segs = []
+    for ch in chunks:
+        if all(_is_cjk(c) for c in ch):
+            segs.append(re.escape(ch))
+        else:
+            tokens = _ASCII_TOKEN_RE.findall(ch)
+            segs.append(r"\s*".join(re.escape(t) for t in tokens) if tokens else re.escape(ch))
+    inner = r"\s*".join(segs)
+    prefix = r"(?<![A-Za-z0-9])" if (word[0].isascii() and word[0].isalnum()) else ""
+    suffix = r"(?![A-Za-z0-9])" if (word[-1].isascii() and word[-1].isalnum()) else ""
+    return f"{prefix}{inner}{suffix}"
+
+
+def _pinyin_for_cjk(s, toned):
+    if _lazy_pinyin is None or _PinyinStyle is None:
+        return None
+    style = _PinyinStyle.TONE3 if toned else _PinyinStyle.NORMAL
+    kwargs = {"style": style}
+    if toned:
+        kwargs["neutral_tone_with_five"] = True
+    py = _lazy_pinyin(s, **kwargs)
+    if len(py) == len(s):
+        return tuple(py)
+    # 罕見字導致長度不一致時退回逐字計算，確保索引對齊
+    return tuple(_lazy_pinyin(ch, **kwargs)[0] for ch in s)
+
+
+def _compile_hotword_index(words):
+    key = tuple(words)
+    if _HOTWORD_INDEX_CACHE["key"] == key and _HOTWORD_INDEX_CACHE["value"] is not None:
+        return _HOTWORD_INDEX_CACHE["value"]
+
+    # 最長詞優先，避免短詞先切斷長詞
+    normalized = []
+    seen = set()
+    for raw in words:
+        w = _normalize_hotword(raw)
+        if not w or w in seen:
+            continue
+        seen.add(w)
+        normalized.append(w)
+    normalized.sort(key=len, reverse=True)
+
+    zh_ge3 = {}  # (length, pinyin_normal_tuple) -> hotword
+    zh_eq2 = {}  # pinyin_tone3_tuple -> hotword
+    zh_lengths = set()
+    regex_rules = []  # [(compiled_pattern, replacement)]
+
+    for w in normalized:
+        has_cjk = any(_is_cjk(ch) for ch in w)
+        all_cjk = has_cjk and all(_is_cjk(ch) for ch in w)
+        if all_cjk:
+            n = len(w)
+            if n >= 3:
+                py = _pinyin_for_cjk(w, toned=False)
+                if py:
+                    zh_ge3.setdefault((n, py), w)
+                    zh_lengths.add(n)
+            elif n == 2:
+                py = _pinyin_for_cjk(w, toned=True)
+                if py:
+                    zh_eq2.setdefault(py, w)
+                    zh_lengths.add(2)
+        elif has_cjk:
+            pat = _build_mixed_hotword_regex(w)
+            if pat:
+                regex_rules.append((re.compile(pat, re.IGNORECASE), w))
+        else:
+            pat = _build_ascii_hotword_regex(w)
+            if pat:
+                regex_rules.append((re.compile(pat, re.IGNORECASE), w))
+
+    # 把英文／混雜規則合併成單一最長優先正則，防止短規則二次改寫長規則結果
+    combined_regex = None
+    group_map = {}
+    if regex_rules:
+        branches = []
+        for idx, (pat, rep) in enumerate(regex_rules):
+            gname = f"HW{idx}"
+            branches.append(f"(?P<{gname}>{pat.pattern})")
+            group_map[gname] = rep
+        combined_regex = re.compile("|".join(branches), re.IGNORECASE)
+
+    index = {
+        "zh_ge3": zh_ge3,
+        "zh_eq2": zh_eq2,
+        "zh_lengths": sorted(zh_lengths, reverse=True),
+        "combined_regex": combined_regex,
+        "group_map": group_map,
+    }
+    _HOTWORD_INDEX_CACHE["key"] = key
+    _HOTWORD_INDEX_CACHE["value"] = index
+    return index
+
+
+def apply_offline_hotwords(text, words):
+    """離線模式熱詞後處理：僅套用使用者自訂熱詞清單。"""
+    if not text or not words:
+        return text
+    index = _compile_hotword_index(words)
+
+    # 1) 英文 / 中英夾雜熱詞（單次最長優先掃描，不重疊覆寫）
+    combined_regex = index["combined_regex"]
+    if combined_regex is not None:
+        group_map = index["group_map"]
+        text = combined_regex.sub(lambda m: group_map[m.lastgroup], text)
+
+    # 2) 純中文熱詞（按連續中文段落做最長優先滑動視窗比對）
+    zh_lengths = index["zh_lengths"]
+    if zh_lengths and _lazy_pinyin is not None:
+        zh_ge3 = index["zh_ge3"]
+        zh_eq2 = index["zh_eq2"]
+        need_normal = any(L >= 3 for L in zh_lengths)
+        need_toned = 2 in zh_lengths
+
+        def _replace_cjk_run(match):
+            run = match.group(0)
+            m_len = len(run)
+            if m_len < zh_lengths[-1]:
+                return run
+            p_normal = _pinyin_for_cjk(run, toned=False) if need_normal else None
+            p_toned = _pinyin_for_cjk(run, toned=True) if need_toned else None
+            out = []
+            i = 0
+            while i < m_len:
+                matched = None
+                matched_len = 0
+                for L in zh_lengths:
+                    if i + L > m_len:
+                        continue
+                    if L >= 3 and p_normal is not None:
+                        hit = zh_ge3.get((L, p_normal[i:i + L]))
+                        if hit is not None:
+                            matched = hit
+                            matched_len = L
+                            break
+                    elif L == 2 and p_toned is not None:
+                        hit = zh_eq2.get(p_toned[i:i + 2])
+                        if hit is not None:
+                            matched = hit
+                            matched_len = 2
+                            break
+                if matched is not None:
+                    out.append(matched)
+                    i += matched_len
+                else:
+                    out.append(run[i])
+                    i += 1
+            return "".join(out)
+
+        text = _CJK_RUN_RE.sub(_replace_cjk_run, text)
+
+    return text
+
+
+

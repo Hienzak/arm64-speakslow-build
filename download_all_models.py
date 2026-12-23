@@ -43,6 +43,12 @@ MODELS = [
         "model.int8.onnx",
     ),
     (
+        "中英雙語 SenseVoiceSmall",
+        f"{BASE}/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+        "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+        "model.int8.onnx",
+    ),
+    (
         "標點 ct-transformer",
         f"{BASE}/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12.tar.bz2",
         "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",

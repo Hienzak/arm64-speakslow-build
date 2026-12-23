@@ -6,5 +6,6 @@ numpy==2.3.5
 # Windows ARM64 上 PyPI 無 opencc 原生 wheel，改用 API 相容的純 Python 實作
 opencc==1.4.2; sys_platform != "win32" or platform_machine != "ARM64"
 opencc-python-reimplemented==0.1.7; sys_platform == "win32" and platform_machine == "ARM64"
+pypinyin==0.56.0
 edge-tts==7.3.1
 pyinstaller==6.22.3

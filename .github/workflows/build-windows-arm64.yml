@@ -90,7 +90,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv/Scripts/python.exe -m pip install -r requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./.venv/Scripts/python.exe -c "import platform, sherpa_onnx, numpy, edge_tts, PyInstaller, text_processing as tp, power_qos; assert platform.machine().upper() == 'ARM64'; out = tp.to_traditional('这是一个简体中文账号测试'); assert out == '這是一個簡體中文帳號測試', out; print('SMOKE_OK:', platform.machine(), sherpa_onnx.__version__, out)"
+          ./.venv/Scripts/python.exe -c "import platform, sherpa_onnx, numpy, pypinyin, edge_tts, PyInstaller, text_processing as tp, power_qos; assert platform.machine().upper() == 'ARM64'; out = tp.to_traditional('这是一个简体中文账号测试'); assert out == '這是一個簡體中文帳號測試', out; hw = tp.apply_offline_hotwords('台機電用fast api跑生生慢', ['台積電', 'FastAPI', '聲聲慢']); assert hw == '台積電用FastAPI跑聲聲慢', hw; print('SMOKE_OK:', platform.machine(), sherpa_onnx.__version__, out, hw)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.venv/Scripts/python.exe -m unittest discover -s test -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Python backend (PyInstaller native ARM64)

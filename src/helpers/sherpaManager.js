@@ -518,16 +518,43 @@ class SherpaManager {
         keyFile: "model.int8.onnx",
         required: false, // 只有「效能模式＝fast」才會用到
       },
+      {
+        id: "sensevoice",
+        label: "中英雙語 SenseVoiceSmall",
+        url: `${BASE}/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2`,
+        folder: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+        keyFile: "model.int8.onnx",
+        required: false, // 切換「效能模式＝sensevoice」時使用，背景自動補下載
+      },
     ];
   }
 
-  // 背景補下載「非必要」模型（標點、快速模式）。失敗只記 log，
-  // 因為缺了仍可正常聽寫；下次啟動 downloadModels 會再補一次。
+  _hasOptionalModel(spec, root) {
+    if (fs.existsSync(path.join(root, spec.folder, spec.keyFile))) return true;
+    if (
+      process.resourcesPath &&
+      fs.existsSync(
+        path.join(
+          process.resourcesPath,
+          "sherpa-backend",
+          "poc-sherpa",
+          spec.folder,
+          spec.keyFile
+        )
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // 背景補下載「非必要」模型（標點、快速模式、SenseVoice）。失敗只記 log，
+  // 因為缺了仍可正常聽寫；下次啟動會再補齊。
   async _downloadOptionalModels(specs, root) {
+    await fs.promises.mkdir(root, { recursive: true });
     for (const spec of specs) {
       try {
-        const folderPath = path.join(root, spec.folder);
-        if (fs.existsSync(path.join(folderPath, spec.keyFile))) continue;
+        if (this._hasOptionalModel(spec, root)) continue;
         const tarPath = path.join(root, `${spec.folder}-${crypto.randomUUID()}.tar.bz2`);
         try {
           this.logger.info && this.logger.info(`背景下載補充模型：${spec.label}`);
@@ -541,6 +568,28 @@ class SherpaManager {
         this.logger.warn && this.logger.warn(`補充模型下載失敗：${spec.label}`, { message: e.message });
       }
     }
+  }
+
+  // 給已裝過舊版（或用輕量版無痛升級）的使用者在背景自動補齊新增的選配模型（如 SenseVoiceSmall）。
+  ensureOptionalModelsInBackground() {
+    if (this._optionalDownloadStarted) return;
+    let root;
+    try {
+      root = this.getDownloadedModelsRoot();
+    } catch (e) {
+      return; // 非 Electron 測試環境略過
+    }
+    const missing = this.getCoreModelSpecs().filter(
+      (s) => !s.required && !this._hasOptionalModel(s, root)
+    );
+    if (!missing.length) return;
+    this._optionalDownloadStarted = true;
+    this._downloadOptionalModels(missing, root).catch((e) => {
+      this.logger.warn &&
+        this.logger.warn("背景補下載選配模型失敗（不影響基本使用）", {
+          message: e.message,
+        });
+    });
   }
 
   // 模型下載的落點：userData/models/poc-sherpa（本來就是 getModelCachePath 的搜尋路徑之一）
@@ -558,6 +607,7 @@ class SherpaManager {
       const checkResult = await this.checkModelFiles();
       if (checkResult.models_downloaded) {
         this.logger.info && this.logger.info("模型已存在，無需下載");
+        this.ensureOptionalModelsInBackground();
         return { success: true, message: "模型已存在，無需下載" };
       }
 
@@ -728,6 +778,9 @@ class SherpaManager {
         this.startupFailed = true;
         this.logger.error &&
           this.logger.error("Sherpa 服務器重試後仍未就緒，標記啟動失敗");
+      } else {
+        // 既有安裝（例如從舊完整版用輕量版升級）啟動後在背景補抓新增的選配模型（如 SenseVoiceSmall）
+        this.ensureOptionalModelsInBackground();
       }
     })();
     return this.initializationPromise;

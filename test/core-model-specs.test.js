@@ -26,10 +26,10 @@ test("必要模型只有辨識與 VAD——首次啟動不該為了標點多等 
   assert.deepEqual(required, ["asr", "vad"]);
 });
 
-test("標點與快速模式列為非必要（缺了仍能聽寫）", async () => {
+test("標點、快速與 SenseVoice 列為非必要（缺了仍能聽寫）", async () => {
   const specs = makeManager().getCoreModelSpecs();
   const optional = specs.filter((s) => !s.required).map((s) => s.id).sort();
-  assert.deepEqual(optional, ["asr-small", "punct"]);
+  assert.deepEqual(optional, ["asr-small", "punct", "sensevoice"]);
 });
 
 test("規格 id 不重複，避免下載流程互相覆蓋", async () => {

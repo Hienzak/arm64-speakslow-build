@@ -43,6 +43,10 @@
       "to": "sherpa-backend/poc-sherpa/sherpa-onnx-paraformer-zh-small-2024-03-09"
     },
     {
+      "from": "poc-sherpa/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+      "to": "sherpa-backend/poc-sherpa/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
+    },
+    {
       "from": "poc-sherpa/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
       "to": "sherpa-backend/poc-sherpa/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12"
     },

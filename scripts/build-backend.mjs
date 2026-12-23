@@ -43,6 +43,7 @@ const args = [
   "-m", "PyInstaller", "--onedir", "--noconfirm", "--clean",
   "--collect-all", "sherpa_onnx",
   "--collect-all", "opencc",
+  "--collect-all", "pypinyin",
   "--collect-all", "edge_tts",
   "--collect-all", "aiohttp",
   "--collect-all", "certifi",

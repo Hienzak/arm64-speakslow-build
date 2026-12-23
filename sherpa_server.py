@@ -36,6 +36,7 @@ from text_processing import (
     smart_join,
     set_custom_emojis,
     get_builtin_emojis,
+    apply_offline_hotwords,
 )
 
 # 設置日誌
@@ -258,6 +259,7 @@ class SherpaServer:
         self.streaming_recognizer = None  # 串流辨識器 (Zipformer)
         self.vad = None  # Silero VAD 模型
         self.whisper_recognizer = None  # Whisper small（精準/重辨救援，延遲載入）
+        self._sensevoice_recognizer = None  # SenseVoiceSmall（中英雙語，延遲載入）
         self.punc_model = None  # sherpa-onnx ct-transformer 標點模型
         self.initialized = False
         self.streaming_initialized = False
@@ -273,6 +275,7 @@ class SherpaServer:
         self.hotwords_file = None  # 熱詞檔案路徑
         self.hotwords_score = 1.5  # 熱詞分數 (1.0-3.0)
         self.hotwords_enabled = True  # 是否啟用熱詞
+        self._user_hotwords_cache = None  # (mtime_ns, size, words) 快取，避免每次轉錄重讀磁碟
 
         # 串流 VAD 設定
         self.streaming_vad_enabled = True  # 串流模式啟用 VAD
@@ -319,30 +322,88 @@ class SherpaServer:
             pass
         return p
 
+    def _poc_sherpa_roots(self):
+        """所有可能的 poc-sherpa 根目錄（按優先序：AppData 下載 > 打包 exe 旁 > 開發目錄）。"""
+        roots = []
+        user_data = os.environ.get("ELECTRON_USER_DATA")
+        if user_data:
+            roots.append(os.path.join(user_data, "models", "poc-sherpa"))
+        if getattr(sys, "frozen", False):
+            roots.append(os.path.join(os.path.dirname(sys.executable), "poc-sherpa"))
+        roots.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "poc-sherpa"))
+        return roots
+
     def _poc_sherpa_dir(self):
         """模型根目錄。打包後優先用 userData/models/poc-sherpa（首次下載的位置），
         否則用程式旁的 poc-sherpa（開發 / 後備）。回傳前轉成 ASCII 安全路徑。"""
         result = None
-        # 1) 首次下載的位置（userData/models）優先
-        user_data = os.environ.get("ELECTRON_USER_DATA")
-        if user_data:
-            cand = os.path.join(user_data, "models", "poc-sherpa")
+        for cand in self._poc_sherpa_roots():
             if os.path.isdir(cand):
                 result = cand
-        # 2) 打包的 exe：模型放在 exe 旁的 poc-sherpa（隨安裝檔附帶）
-        if result is None and getattr(sys, "frozen", False):
-            cand = os.path.join(os.path.dirname(sys.executable), "poc-sherpa")
-            if os.path.isdir(cand):
-                result = cand
-        # 3) 開發 / 後備：程式旁的 poc-sherpa
+                break
         if result is None:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            result = os.path.join(script_dir, "poc-sherpa")
+            result = self._poc_sherpa_roots()[-1]
         # 轉 ASCII：先試 8.3 短檔名；仍含非 ASCII（中文帳號 + 8.3 關閉）則複製到 ProgramData
         result = self._to_ascii_path(result)
         if result and any(ord(c) >= 128 for c in result):
             result = self._copy_models_to_ascii(result)
         return result
+
+    @staticmethod
+    def _copy_subdir_to_ascii(src, rel_name):
+        """單一模型目錄的非 ASCII 路徑救援：複製到 C:\\ProgramData\\SpeakSlow\\poc-sherpa\\<rel_name>。"""
+        if os.name != "nt":
+            return src
+        try:
+            import shutil
+            program_data = os.environ.get("ProgramData", r"C:\ProgramData")
+            dst = os.path.join(program_data, "SpeakSlow", "poc-sherpa", rel_name)
+            marker = os.path.join(dst, ".copy_complete")
+            if os.path.exists(marker):
+                return dst
+            logger.info(f"模型路徑含非 ASCII，複製單一模型到 ASCII 路徑: {dst}")
+            if os.path.isdir(dst):
+                shutil.rmtree(dst, ignore_errors=True)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copytree(src, dst)
+            with open(marker, "w") as f:
+                f.write("ok")
+            return dst
+        except Exception as e:
+            logger.error(f"複製單一模型到 ASCII 路徑失敗，沿用原路徑: {e}")
+            return src
+
+    def _resolve_model_subdir(self, folder_name, key_file=None):
+        """逐個模型尋找子目錄：先找 AppData，再找安裝目錄旁，避免新舊模型分散兩處互相遮蔽。"""
+        for root in self._poc_sherpa_roots():
+            cand = os.path.join(root, folder_name)
+            found = os.path.exists(os.path.join(cand, key_file)) if key_file else os.path.isdir(cand)
+            if found:
+                ascii_cand = self._to_ascii_path(cand)
+                if ascii_cand and any(ord(c) >= 128 for c in ascii_cand):
+                    ascii_cand = self._copy_subdir_to_ascii(ascii_cand, folder_name)
+                return ascii_cand
+        return os.path.join(self._poc_sherpa_dir(), folder_name)
+
+    def _resolve_model_file(self, filename):
+        """逐個根目錄尋找單一模型檔（如 silero_vad.onnx）。"""
+        for root in self._poc_sherpa_roots():
+            cand = os.path.join(root, filename)
+            if os.path.exists(cand):
+                ascii_cand = self._to_ascii_path(cand)
+                if ascii_cand and any(ord(c) >= 128 for c in ascii_cand):
+                    try:
+                        import shutil
+                        program_data = os.environ.get("ProgramData", r"C:\ProgramData")
+                        dst = os.path.join(program_data, "SpeakSlow", "poc-sherpa", filename)
+                        if not os.path.exists(dst):
+                            os.makedirs(os.path.dirname(dst), exist_ok=True)
+                            shutil.copy2(cand, dst)
+                        return dst
+                    except Exception:
+                        pass
+                return ascii_cand
+        return os.path.join(self._poc_sherpa_dir(), filename)
 
     @staticmethod
     def _copy_models_to_ascii(src):
@@ -371,8 +432,8 @@ class SherpaServer:
 
     def _find_model_dir(self):
         """尋找 sherpa-onnx 離線模型目錄 (Paraformer)"""
-        # 優先查找 poc-sherpa 目錄
-        poc_model = os.path.join(self._poc_sherpa_dir(), "sherpa-onnx-paraformer-zh-2023-09-14")
+        # 優先查找各 poc-sherpa 目錄
+        poc_model = self._resolve_model_subdir("sherpa-onnx-paraformer-zh-2023-09-14", "model.int8.onnx")
         if os.path.exists(poc_model):
             return poc_model
 
@@ -387,16 +448,16 @@ class SherpaServer:
 
     def _find_streaming_model_dir(self):
         """尋找 sherpa-onnx 串流模型目錄 (Zipformer)"""
-        return os.path.join(
-            self._poc_sherpa_dir(),
-            "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
+        return self._resolve_model_subdir(
+            "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
+            "tokens.txt",
         )
 
     def _find_punct_model_dir(self):
         """尋找 sherpa-onnx 標點模型目錄 (ct-transformer)"""
-        return os.path.join(
-            self._poc_sherpa_dir(),
-            "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12"
+        return self._resolve_model_subdir(
+            "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+            "model.onnx",
         )
 
     def _signal_handler(self, signum, frame):
@@ -409,7 +470,7 @@ class SherpaServer:
             import sherpa_onnx
 
             # 查找 VAD 模型
-            vad_model_path = os.path.join(self._poc_sherpa_dir(), "silero_vad.onnx")
+            vad_model_path = self._resolve_model_file("silero_vad.onnx")
 
             if not os.path.exists(vad_model_path):
                 logger.warning(f"Silero VAD 模型不存在: {vad_model_path}，將跳過 VAD")
@@ -493,8 +554,9 @@ class SherpaServer:
         if getattr(self, "_fast_recognizer", None) is not None:
             return self._fast_recognizer
         import sherpa_onnx
-        mdir = os.path.join(
-            self._poc_sherpa_dir(), "sherpa-onnx-paraformer-zh-small-2024-03-09"
+        mdir = self._resolve_model_subdir(
+            "sherpa-onnx-paraformer-zh-small-2024-03-09",
+            "model.int8.onnx",
         )
         model_path = os.path.join(mdir, "model.int8.onnx")
         tokens_path = os.path.join(mdir, "tokens.txt")
@@ -513,6 +575,55 @@ class SherpaServer:
         )
         logger.info(f"快速模型（paraformer-small）載入完成，耗時 {_t.time()-t0:.2f}s")
         return self._fast_recognizer
+
+    def _get_sensevoice_recognizer(self):
+        """中英雙語模式：SenseVoiceSmall int8（~158MB 壓縮檔，內建標點與 ITN）。
+        延遲載入；模型未就緒時丟例外，呼叫端自動退回標準 Paraformer。"""
+        if getattr(self, "_sensevoice_recognizer", None) is not None:
+            return self._sensevoice_recognizer
+        import sherpa_onnx
+        mdir = self._resolve_model_subdir(
+            "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+            "model.int8.onnx",
+        )
+        model_path = os.path.join(mdir, "model.int8.onnx")
+        tokens_path = os.path.join(mdir, "tokens.txt")
+        if not (os.path.exists(model_path) and os.path.exists(tokens_path)):
+            raise RuntimeError(
+                "SenseVoice 模型未安裝（sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09）"
+            )
+        import time as _t
+        t0 = _t.time()
+        try:
+            self._sensevoice_recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=model_path,
+                tokens=tokens_path,
+                num_threads=self.num_threads,
+                sample_rate=16000,
+                feature_dim=80,
+                language="auto",
+                use_itn=True,
+                provider=self.provider,
+            )
+        except Exception as e:
+            if self.provider != "cpu":
+                logger.warning(f"SenseVoice 使用 provider={self.provider} 失敗，自動退回 cpu: {e}")
+                self._sensevoice_recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                    model=model_path,
+                    tokens=tokens_path,
+                    num_threads=self.num_threads,
+                    sample_rate=16000,
+                    feature_dim=80,
+                    language="auto",
+                    use_itn=True,
+                    provider="cpu",
+                )
+            else:
+                raise
+        logger.info(
+            f"SenseVoiceSmall 模型載入完成，耗時 {_t.time()-t0:.2f}s (language=auto, use_itn=True)"
+        )
+        return self._sensevoice_recognizer
 
     def _get_whisper_recognizer(self):
         """延遲載入 Whisper small（精準模式 / 重辨救援用）。首次呼叫才載入。"""
@@ -600,13 +711,18 @@ class SherpaServer:
         import threading
         import queue as _queue
 
-        # worker 使用與正式辨識相同的模型（快速模式時用 paraformer-small）
+        # worker 使用與正式辨識相同的模型（快速 / SenseVoice 對應各自模型）
         rec = self.recognizer
         if profile == "fast":
             try:
                 rec = self._get_fast_recognizer()
             except Exception as e:
                 logger.warning(f"precog 快速模型不可用，改用標準: {e}")
+        elif profile == "sensevoice":
+            try:
+                rec = self._get_sensevoice_recognizer()
+            except Exception as e:
+                logger.warning(f"precog SenseVoice 模型不可用，改用標準: {e}")
 
         self.precog_abort()  # 清掉殘留會話
         self.vad.reset()
@@ -1292,6 +1408,7 @@ class SherpaServer:
             # 自動列點（第一二三→1.2.3）：預設關，依使用者設定逐次帶入
             set_format_lists_enabled(options.get("auto_format_lists", False))
             use_whisper = options.get("model") == "whisper"
+            use_sensevoice = False
             recognizer = self.recognizer
             if use_whisper:
                 try:
@@ -1301,6 +1418,15 @@ class SherpaServer:
                     logger.warning(f"Whisper 不可用，改用 Paraformer: {e}")
                     use_whisper = False
                     recognizer = self.recognizer
+            elif options.get("profile") == "sensevoice":
+                # 中英雙語模式：SenseVoiceSmall（內建標點與 ITN）
+                try:
+                    recognizer = self._get_sensevoice_recognizer()
+                    use_sensevoice = True
+                    logger.info("使用中英雙語模型（SenseVoiceSmall）辨識")
+                except Exception as e:
+                    logger.warning(f"SenseVoice 模型不可用，改用標準 Paraformer: {e}")
+                    use_sensevoice = False
             elif options.get("profile") == "fast":
                 # 效能模式：paraformer-small，給弱 CPU 的機器用
                 try:
@@ -1359,12 +1485,19 @@ class SherpaServer:
             # ===== 字幕（SRT）路徑：VAD 切句 + 每句時間軸，回傳 segment 清單 =====
             # 與一般逐字稿路徑完全獨立（options.segments 才啟用），零回歸。
             if options.get("segments"):
+                user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
                 def _finalize_line(raw):
                     if not raw or not raw.strip():
                         return ""
-                    line = apply_punct_rules(self._add_punctuation(clean_transcript(raw)))
+                    cleaned = clean_transcript(raw)
+                    # SenseVoice 開 use_itn=True 已內建標點，跳過 ct-transformer 避免重複標點
+                    puncted = cleaned if use_sensevoice else self._add_punctuation(cleaned)
+                    line = apply_punct_rules(puncted)
                     line = localize_english_punct(line)
-                    line = apply_emoji(to_traditional(strip_short_trailing_period(line)))
+                    line = to_traditional(strip_short_trailing_period(line))
+                    if user_hotwords:
+                        line = apply_offline_hotwords(line, user_hotwords)
+                    line = apply_emoji(line)
                     return line.replace("\n", " ").strip()
 
                 # 把一段解碼結果用「逐字時間戳」切成短字幕：超過字數/秒數、或遇到
@@ -1473,7 +1606,8 @@ class SherpaServer:
                 recognizer.decode_stream(stream)
                 # 依停頓自動分行（issue #17）：預設關閉，講話頓一下思考不會被自動斷成多行；
                 # 想要的人可在設定頁打開（auto_line_break，渲染端逐次用 options 帶入）。
-                if not use_whisper and options.get("auto_line_break", False):
+                # SenseVoice 時間戳與 Paraformer 格式不同，比照 Whisper 略過。
+                if not use_whisper and not use_sensevoice and options.get("auto_line_break", False):
                     text = self._apply_pause_breaks(stream.result)
                 else:
                     text = (stream.result.text or "").strip()
@@ -1489,11 +1623,11 @@ class SherpaServer:
             self.total_audio_duration += duration
 
             # 逐行加標點（ct-punc 模型）+ 句末語助詞規則。
-            # 逐行處理是為了不把換行 \n 餵進標點模型導致出錯。
+            # SenseVoice 開 use_itn=True 已自帶標點與數字正規化，跳過 ct-punc 避免重複標點又省延遲。
             punct_lines = []
             for ln in text.split("\n"):
                 if ln.strip():
-                    p = self._add_punctuation(ln)
+                    p = ln if use_sensevoice else self._add_punctuation(ln)
                     p = apply_punct_rules(p)
                     punct_lines.append(p)
                 else:
@@ -1504,6 +1638,13 @@ class SherpaServer:
             # 純英文行轉英文標點慣例（半形 + 句首大寫），中英混雜行不動
             text_with_punc = localize_english_punct(text_with_punc)
 
+            final_text = to_traditional(strip_short_trailing_period(text_with_punc))
+            if self.hotwords_enabled:
+                user_hotwords = self._get_user_hotwords()
+                if user_hotwords:
+                    final_text = apply_offline_hotwords(final_text, user_hotwords)
+            final_text = apply_emoji(final_text)
+
             _total_ms = (time.time() - start_time) * 1000
             logger.info(
                 f"耗時分解: gate={locals().get('_gate_ms', 0):.0f}ms "
@@ -1511,11 +1652,11 @@ class SherpaServer:
                 f"後處理={_total_ms - locals().get('_decode_ms', _total_ms):.0f}ms "
                 f"total={_total_ms:.0f}ms 音訊={duration:.1f}s"
             )
-            logger.info(f"轉錄完成: {text_with_punc[:100]}... (RTF: {rtf:.3f})")
+            logger.info(f"轉錄完成: {final_text[:100]}... (RTF: {rtf:.3f})")
 
             return {
                 "success": True,
-                "text": apply_emoji(to_traditional(strip_short_trailing_period(text_with_punc))),
+                "text": final_text,
                 "raw_text": to_traditional(text),  # 保留原始無標點文本
                 "confidence": 0.95,  # sherpa-onnx 不提供置信度，給個默認值
                 "duration": duration,
@@ -1658,6 +1799,21 @@ class SherpaServer:
 
         return words
 
+    def _get_user_hotwords(self):
+        """帶檔案 mtime/size 快取讀取使用者自訂熱詞（供離線熱詞後處理使用，不混入內建 30 詞）。"""
+        hotwords_path = self._get_hotwords_path()
+        try:
+            st = os.stat(hotwords_path)
+            sig = (hotwords_path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._user_hotwords_cache = None
+            return []
+        if self._user_hotwords_cache and self._user_hotwords_cache[0] == sig:
+            return self._user_hotwords_cache[1]
+        words = self._load_hotwords_file()
+        self._user_hotwords_cache = (sig, words)
+        return words
+
     def _get_all_hotwords(self):
         """取得所有熱詞（包含內建 + 使用者自訂）"""
         user_words = self._load_hotwords_file()
@@ -1726,6 +1882,7 @@ class SherpaServer:
                 words = config["words"]
                 if isinstance(words, list):
                     self._save_hotwords_file(words)
+                    self._user_hotwords_cache = None
                     changed = True
                     logger.info(f"更新熱詞列表: {len(words)} 個詞")
 
