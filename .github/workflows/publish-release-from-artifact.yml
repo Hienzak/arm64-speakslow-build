@@ -1,0 +1,67 @@
+name: Publish Verified Artifact to Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/publish-release-from-artifact.yml"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if v1.0.41-arm64.4 already has both installers
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.0.41-arm64.4 --repo "${{ github.repository }}" --json assets -q '.assets[].name' 2>/dev/null | grep -qx "SpeakSlow-Setup-arm64.exe"; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download PE-verified ARM64 installers from Run 51293224587
+        if: steps.check.outputs.already_published != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: SpeakSlow-windows-arm64-setup
+          run-id: 51293224587
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist-arm64
+
+      - name: Create Release v1.0.41-arm64.4 and upload installers
+        if: steps.check.outputs.already_published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -lh dist-arm64/
+          REPO="${{ github.repository }}"
+          TAG="v1.0.41-arm64.4"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "$REPO" \
+              --target 7ed392f \
+              --title "SpeakSlow $TAG (Native Windows ARM64)" \
+              --notes-file docs/release-notes/v1.0.41-arm64.4.md \
+              --latest
+          fi
+          for f in dist-arm64/SpeakSlow-Setup-arm64*.exe; do
+            echo "Uploading $f ..."
+            for i in 1 2 3; do
+              if gh release upload "$TAG" "$f" --repo "$REPO" --clobber; then
+                break
+              fi
+              echo "Attempt $i failed, retrying in $((i * 15))s..."
+              sleep $((i * 15))
+            done
+          done

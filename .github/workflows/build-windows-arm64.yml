@@ -149,29 +149,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = "Continue"
+          $repo = "${{ github.repository }}"
           $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
             $tag = $env:GITHUB_REF_NAME
           } else {
             $tag = "win-arm64-v$pkgVer"
           }
-          Write-Host "Publishing ARM64 assets to release tag: $tag"
+          Write-Host "Publishing ARM64 assets to release tag: $tag (repo: $repo)"
           $hasNotesFile = Test-Path "docs/RELEASE_NOTES.md"
-          gh release view $tag 2>$null
+          gh release view $tag --repo $repo 2>$null
           if ($LASTEXITCODE -ne 0) {
-            if ($hasNotesFile) {
-              gh release create $tag --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes-file docs/RELEASE_NOTES.md --latest
-            } else {
-              gh release create $tag --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
+            $created = $false
+            for ($i = 1; $i -le 3; $i++) {
+              if ($hasNotesFile) {
+                gh release create $tag --repo $repo --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes-file docs/RELEASE_NOTES.md --latest
+              } else {
+                gh release create $tag --repo $repo --target $env:GITHUB_SHA --title "SpeakSlow $tag (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
+              }
+              if ($LASTEXITCODE -eq 0) { $created = $true; break }
+              Write-Host "gh release create attempt $i failed, retrying in $($i * 15)s..."
+              Start-Sleep -Seconds ($i * 15)
             }
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not $created) { exit 1 }
           } elseif ($hasNotesFile) {
-            gh release edit $tag --notes-file docs/RELEASE_NOTES.md
+            gh release edit $tag --repo $repo --notes-file docs/RELEASE_NOTES.md
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $files = Get-ChildItem dist\SpeakSlow-Setup-arm64*.exe | ForEach-Object { $_.FullName }
           foreach ($f in $files) {
-            Write-Host "Uploading $f ..."
-            gh release upload $tag $f --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $uploaded = $false
+            for ($i = 1; $i -le 3; $i++) {
+              Write-Host "Uploading $f (attempt $i)..."
+              gh release upload $tag $f --repo $repo --clobber
+              if ($LASTEXITCODE -eq 0) { $uploaded = $true; break }
+              Write-Host "Upload attempt $i failed, retrying in $($i * 20)s..."
+              Start-Sleep -Seconds ($i * 20)
+            }
+            if (-not $uploaded) { exit 1 }
           }
