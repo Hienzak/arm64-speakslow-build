@@ -252,24 +252,55 @@ class SherpaManager {
     return await this.downloadStreamingModel(progressCallback);
   }
 
-  downloadFile(url, destPath, progressCallback = null) {
+  downloadFile(url, destPath, progressCallback = null, redirectsLeft = 10) {
     return new Promise((resolve, reject) => {
-      const file = fs.createWriteStream(destPath);
+      if (redirectsLeft < 0) {
+        reject(new Error("模型下載轉址次數過多"));
+        return;
+      }
+      // 必須等收到 HTTP 200 才建立寫檔串流：
+      // GitHub Releases 一定會先回 302 轉址到 CDN；若在送出請求前就 createWriteStream，
+      // 收到 302 時非同步 close + unlink 又立刻遞迴開同一個 destPath，在 Windows NTFS 會
+      // 觸發檔案標記待刪除競態——載完關檔瞬間壓縮檔被系統刪掉，導致 tar 報 Failed to open。
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
       const request = this.httpsGet(url, (response) => {
         if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-          file.close();
-          fs.promises.unlink(destPath).catch(() => {});
-          this.downloadFile(response.headers.location, destPath, progressCallback).then(resolve, reject);
+          response.resume();
+          let nextUrl = response.headers.location;
+          try {
+            nextUrl = new URL(nextUrl, url).toString();
+          } catch (e) { /* keep raw location */ }
+          this.downloadFile(nextUrl, destPath, progressCallback, redirectsLeft - 1).then(
+            (v) => { if (!settled) { settled = true; resolve(v); } },
+            fail
+          );
           return;
         }
         if (response.statusCode !== 200) {
-          file.close();
-          reject(new Error(`Download failed with HTTP ${response.statusCode}`));
+          response.resume();
+          fail(new Error(`Download failed with HTTP ${response.statusCode}`));
           return;
         }
 
+        const file = fs.createWriteStream(destPath);
         const total = Number(response.headers["content-length"] || 0);
         let downloaded = 0;
+        let failed = false;
+
+        const cleanupAndFail = (err) => {
+          if (failed || settled) return;
+          failed = true;
+          try { request.destroy(); } catch (e) { /* ignore */ }
+          try { file.destroy(); } catch (e) { /* ignore */ }
+          fs.promises.unlink(destPath).catch(() => {}).finally(() => fail(err));
+        };
+
         response.on("data", (chunk) => {
           downloaded += chunk.length;
           if (progressCallback && total > 0) {
@@ -282,20 +313,29 @@ class SherpaManager {
             });
           }
         });
-        response.pipe(file);
-        file.on("finish", () => {
-          file.close(resolve);
+        response.on("error", cleanupAndFail);
+        file.on("error", cleanupAndFail);
+        file.on("close", () => {
+          if (settled || failed) return;
+          if (response.complete === false) {
+            cleanupAndFail(new Error("模型下載連線異常中斷"));
+            return;
+          }
+          if (total > 0 && downloaded < total) {
+            cleanupAndFail(new Error(`模型下載中斷不完整 (${downloaded}/${total} bytes)`));
+            return;
+          }
+          if (!fs.existsSync(destPath)) {
+            fail(new Error(`下載完成但找不到壓縮檔：${destPath}`));
+            return;
+          }
+          settled = true;
+          resolve();
         });
+
+        response.pipe(file);
       });
-      request.on("error", (error) => {
-        file.close();
-        fs.promises.unlink(destPath).catch(() => {});
-        reject(error);
-      });
-      file.on("error", (error) => {
-        request.destroy();
-        reject(error);
-      });
+      request.on("error", fail);
     });
   }
 

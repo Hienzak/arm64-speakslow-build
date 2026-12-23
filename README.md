@@ -10,7 +10,7 @@
 
 ![Arch](https://img.shields.io/badge/Windows-ARM64%20Native%20(0xAA64)-0078D6)
 ![Base](https://img.shields.io/badge/Upstream-SpeakSlow%20v1.0.41-green)
-![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.6-blue)
+![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.7-blue)
 ![ASR](https://img.shields.io/badge/ASR-Paraformer%20%2B%20SenseVoice-orange)
 ![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey)
 
@@ -28,7 +28,7 @@
 
 ## 下載安裝檔
 
-直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.6`**：
+直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.7`**：
 
 | 版本 | 檔名 | 適用對象與說明 |
 | :--- | :--- | :--- |
@@ -65,6 +65,7 @@
 
 | 版本 | 重點更新 | 詳細說明 |
 | :--- | :--- | :--- |
+| **`v1.0.41-arm64.7`** | 根治 Windows 下載模型遇 GitHub 302 轉址導致 `tar: Failed to open` 的刪檔競態錯誤；修正 NSIS 因 `SetShellVarContext all` 把模型備份到 `C:\ProgramData` 的問題並加入自動救援與 `CopyFiles` 保底 | [更新說明](docs/release-notes/v1.0.41-arm64.7.md) |
 | **`v1.0.41-arm64.6`** | 徹底移除線上使用統計與排行榜登入功能（刪除上傳器、OAuth 登入流程、IPC 與設定頁卡片，保持純本機工具） | [更新說明](docs/release-notes/v1.0.41-arm64.6.md) |
 | **`v1.0.41-arm64.5`** | 補齊對應 UI：設定頁新增 SenseVoice 即時狀態／下載進度／一鍵下載與自動分行提示、更名「語音辨識模型」、修正熱詞頁說明與強度拉桿標示、歷史紀錄新增 SenseVoice 中英雙語重辨按鈕 | [更新說明](docs/release-notes/v1.0.41-arm64.5.md) |
 | **`v1.0.41-arm64.4`** | 新增離線模式熱詞後處理（`pypinyin`）、接入 `SenseVoiceSmall` 中英雙語離線模型與背景自動補抓、逐模型尋檔不互搶、熱詞上限放寬到 32 字元 | [更新說明](docs/release-notes/v1.0.41-arm64.4.md) |

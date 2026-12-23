@@ -2,7 +2,7 @@
 
 > 語言：**繁體中文** ｜ [English](ARM64_PATCH_LOG.md)
 
-基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 13 個地方：
+基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 14 個地方：
 
 | 編號 | 改動檔案 | 為什麼要改 | 實際做了什麼 |
 | :--- | :--- | :--- | :--- |
@@ -19,3 +19,4 @@
 | P11 | `sherpa_server.py`<br>`src/helpers/sherpaManager.js`<br>`src/settings.jsx`<br>`src/i18n/*.js`<br>`download_all_models.py`<br>`electron-builder.win-arm64.json`<br>`test/core-model-specs.test.js` | 預設 Paraformer 偏純中文、中英夾雜容易掉字；另外模型分放在安裝目錄與 AppData 時原本會互相遮蔽，舊版升級也不會自動補抓新模型 | 接入 `SenseVoiceSmall`（`language="auto"`、`use_itn=True`，自動跳過 `ct-transformer` 標點與 `_apply_pause_breaks`，缺檔退回 Paraformer）；改為逐個模型找路徑，啟動後在背景自動補抓 SenseVoice 模型；設定頁新增「中英雙語（SenseVoice）」選項（預設仍維持 `standard`） |
 | P12 | `src/helpers/sherpaManager.js`<br>`src/helpers/ipc/transcription.js`<br>`preload.js`<br>`src/settings.jsx`<br>`src/components/HotwordsManager.jsx`<br>`src/components/HistoryView.jsx`<br>`src/i18n/*.js`<br>`test/core-model-specs.test.js` | 設定頁看不到 SenseVoice 模型下載狀態與進度、熱詞頁說明仍寫舊版 2-10 字且未註明強度拉桿只給串流用、歷史紀錄沒辦法直接用 SenseVoice 重辨比對 | 補上 SenseVoice 模型檢查與下載進度 IPC，在設定頁顯示就緒／百分比進度／「立即下載」鈕（切換時缺檔自動開抓）；「效能模式」改名「語音辨識模型」並補上自動分行模式提示；修正熱詞頁說明與拉桿標示；歷史紀錄加上「中英雙語重辨（SenseVoice）」按鈕 |
 | P13 | `main.js`<br>`preload.js`<br>`src/helpers/ipcHandlers.js`<br>`src/helpers/ipc/window.js`<br>`src/settings.jsx`<br>`src/i18n/*.js`<br>刪除 `statsReporter.js`、`loginFlow.js`、`stats-payload.test.js` | 不需要線上排行榜與帳號登入功能，想維持純本機工具 | 徹底移除線上排行榜登入流程、定時統計上傳器、相關 IPC 與設定頁區塊（零外連統計程式碼殘留；本機歷史紀錄照常運作） |
+| P14 | `src/helpers/sherpaManager.js`<br>`build/installer.nsh`<br>`test/download-redirect.test.js` | Windows 線上抓模型遇 GitHub 302 轉址會因非同步 `unlink` 把剛載完的 `.tar.bz2` 刪掉導致 `tar: Failed to open`；NSIS 在 `SetShellVarContext all` 下 `$APPDATA` 會變成 `C:\ProgramData`，導致備份的模型 SpeakSlow 讀不到 | `downloadFile` 改成收到 HTTP 200 才建檔、等檔案完全關閉並檢查完整度，徹底消滅 Windows 刪檔競態；`installer.nsh` 改用 `ReadEnvStr` + `${INSTALL_REGISTRY_KEY}\InstallLocation` 尋址，新增 `ProgramData` 救援路徑與 NSIS `CopyFiles` 保底；加上回歸測試 |
