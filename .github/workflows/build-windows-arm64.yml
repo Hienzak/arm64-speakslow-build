@@ -143,50 +143,56 @@ jobs:
           path: dist/SpeakSlow-Setup-arm64*.exe
           if-no-files-found: error
 
+  publish-release:
+    needs: build-windows-arm64
+    if: ${{ (github.event_name == 'push') || (inputs.create_release == true) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download verified ARM64 installers
+        uses: actions/download-artifact@v4
+        with:
+          name: SpeakSlow-windows-arm64-setup
+          path: dist-arm64
+
       - name: Publish ARM64 installers to GitHub Release
-        if: ${{ (github.event_name == 'push') || (inputs.create_release == true) }}
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = "Continue"
-          $repo = "${{ github.repository }}"
-          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
-            $tag = $env:GITHUB_REF_NAME
-          } else {
-            $tag = "win-arm64-v$pkgVer"
-          }
-          Write-Host "Publishing ARM64 assets to release tag: $tag (repo: $repo)"
-          $hasNotesFile = Test-Path "docs/RELEASE_NOTES.md"
-          gh release view $tag --repo $repo 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            $created = $false
-            for ($i = 1; $i -le 3; $i++) {
-              $targetArgs = if ($env:GITHUB_REF_TYPE -eq "tag") { @("--verify-tag") } else { @("--target", $env:GITHUB_SHA) }
-              if ($hasNotesFile) {
-                gh release create $tag --repo $repo @targetArgs --title "SpeakSlow $tag (Native Windows ARM64)" --notes-file docs/RELEASE_NOTES.md --latest
-              } else {
-                gh release create $tag --repo $repo @targetArgs --title "SpeakSlow $tag (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
-              }
-              if ($LASTEXITCODE -eq 0) { $created = $true; break }
-              Write-Host "gh release create attempt $i failed, retrying in $($i * 15)s..."
-              Start-Sleep -Seconds ($i * 15)
-            }
-            if (-not $created) { exit 1 }
-          } elseif ($hasNotesFile) {
-            gh release edit $tag --repo $repo --notes-file docs/RELEASE_NOTES.md
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $files = Get-ChildItem dist\SpeakSlow-Setup-arm64*.exe | ForEach-Object { $_.FullName }
-          foreach ($f in $files) {
-            $uploaded = $false
-            for ($i = 1; $i -le 3; $i++) {
-              Write-Host "Uploading $f (attempt $i)..."
-              gh release upload $tag $f --repo $repo --clobber
-              if ($LASTEXITCODE -eq 0) { $uploaded = $true; break }
-              Write-Host "Upload attempt $i failed, retrying in $($i * 20)s..."
-              Start-Sleep -Seconds ($i * 20)
-            }
-            if (-not $uploaded) { exit 1 }
-          }
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="win-arm64-v${PKG_VER}"
+          fi
+          NOTES_FILE="docs/release-notes/${TAG}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            NOTES_FILE="docs/RELEASE_NOTES.md"
+          fi
+          echo "Publishing ARM64 assets to release tag: $TAG (repo: $REPO)"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            TARGET_ARGS=(--target "$GITHUB_SHA")
+            if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+              TARGET_ARGS=(--verify-tag)
+            fi
+            if [ -f "$NOTES_FILE" ]; then
+              gh release create "$TAG" --repo "$REPO" "${TARGET_ARGS[@]}" --title "SpeakSlow $TAG (Native Windows ARM64)" --notes-file "$NOTES_FILE" --latest
+            else
+              gh release create "$TAG" --repo "$REPO" "${TARGET_ARGS[@]}" --title "SpeakSlow $TAG (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
+            fi
+          elif [ -f "$NOTES_FILE" ]; then
+            gh release edit "$TAG" --repo "$REPO" --notes-file "$NOTES_FILE"
+          fi
+          for f in dist-arm64/SpeakSlow-Setup-arm64*.exe; do
+            echo "Uploading $f ..."
+            for i in 1 2 3; do
+              if gh release upload "$TAG" "$f" --repo "$REPO" --clobber; then
+                break
+              fi
+              echo "Upload attempt $i failed, retrying in $((i * 20))s..."
+              sleep $((i * 20))
+            done
+          done
