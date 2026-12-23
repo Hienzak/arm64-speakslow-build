@@ -27,6 +27,10 @@ jobs:
           gh release list --repo "${{ github.repository }}"
           for file in docs/release-notes/*.md; do
             tag="$(basename "$file" .md)"
-            echo "Updating release notes for $tag from $file..."
-            gh release edit "$tag" --repo "${{ github.repository }}" --notes-file "$file"
+            if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "Updating release notes for $tag from $file..."
+              gh release edit "$tag" --repo "${{ github.repository }}" --notes-file "$file"
+            else
+              echo "Skipping $tag (release not yet created)"
+            fi
           done
