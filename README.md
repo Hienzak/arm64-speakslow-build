@@ -10,7 +10,7 @@
 
 ![Arch](https://img.shields.io/badge/Windows-ARM64%20Native%20(0xAA64)-0078D6)
 ![Base](https://img.shields.io/badge/Upstream-SpeakSlow%20v1.0.41-green)
-![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.7-blue)
+![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.8-blue)
 ![ASR](https://img.shields.io/badge/ASR-Paraformer%20%2B%20SenseVoice-orange)
 ![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey)
 
@@ -28,7 +28,7 @@
 
 ## 下載安裝檔
 
-直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.7`**：
+直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.8`**：
 
 | 版本 | 檔名 | 適用對象與說明 |
 | :--- | :--- | :--- |
@@ -51,7 +51,7 @@
 4. **獨立 ARM64 打包與 PE 檔頭驗證**：全程在 `windows-11-arm` 編譯，每次打包完都跑 `verify_arm64_pe.py` 掃過全部 `.exe / .dll / .pyd / .node`，確認 100% 都是 `ARM64 (0xAA64)` 才發佈。
 
 ### 實機使用後補上的功能與修正
-5. **離線模式吃得到熱詞（`v1.0.41-arm64.4`）**：加入純 Python `pypinyin==0.56.0`，在離線辨識完成後自動套用你在設定頁存的熱詞（3 字以上無聲調同音修正、2 字帶聲調防誤傷、英文大小寫與拆空白修復，支援 `C++` / `Next.js` 等符號），並把熱詞上限放寬到 32 字元。
+5. **離線模式熱詞與人名強化（`v1.0.41-arm64.4` → `arm64.8`）**：加入純 Python `pypinyin==0.56.0`，內建台灣模糊音（平捲舌、前後鼻音）、常見姓氏／人名異音、疊字名保護、`正字=錯字1,錯字2` 別名語法與英文大小寫修復；「熱詞強度（1.0～3.0）」拉桿正式控制離線三檔容錯（強烈檔支援 `ü↔i` 等同聲調高近音修正）並自動存檔。
 6. **新增中英雙語模型 `SenseVoiceSmall`（`v1.0.41-arm64.4`）**：設定頁「效能模式」新增 **`中英雙語（SenseVoice）`**（預設仍維持原本 `標準（Paraformer 純中文）`，可隨時切換對比）；走 SenseVoice 時自動跳過 `ct-transformer` 標點，模型缺檔會自動退回 Paraformer 並在背景補抓。
 7. **裝過完整版後，往後升級只裝輕量版（`v1.0.41-arm64.3`）**：NSIS 安裝腳本清空舊目錄前會自動把舊完整版的 `poc-sherpa` 模型備份到 `%APPDATA%\SpeakSlow\models\poc-sherpa`，以後更新下載 168 MB 輕量版即可。
 8. **修正右下角迷你浮窗無法放大（`v1.0.41-arm64.2`）**：右側「放大（⤢）」與「隱藏（×）」鈕常駐可見（滑鼠與 Surface 觸控都點得到），展開時自動夾回螢幕範圍，點系統匣左鍵也可直接展開主視窗。
@@ -65,6 +65,7 @@
 
 | 版本 | 重點更新 | 詳細說明 |
 | :--- | :--- | :--- |
+| **`v1.0.41-arm64.8`** | 強化中文人名與離線熱詞：內建台灣模糊音與姓氏／人名異音、讓強度拉桿（1.0～3.0）正式控制離線三檔容錯（強烈檔支援 `ü↔i` 等高近音修正）並持久化存檔、新增 `正字=錯字` 別名語法與疊字人名保護、補齊串流熱詞轉換 | [更新說明](docs/release-notes/v1.0.41-arm64.8.md) |
 | **`v1.0.41-arm64.7`** | 根治 Windows 下載模型遇 GitHub 302 轉址導致 `tar: Failed to open` 的刪檔競態錯誤；修正 NSIS 因 `SetShellVarContext all` 把模型備份到 `C:\ProgramData` 的問題並加入自動救援與 `CopyFiles` 保底 | [更新說明](docs/release-notes/v1.0.41-arm64.7.md) |
 | **`v1.0.41-arm64.6`** | 徹底移除線上使用統計與排行榜登入功能（刪除上傳器、OAuth 登入流程、IPC 與設定頁卡片，保持純本機工具） | [更新說明](docs/release-notes/v1.0.41-arm64.6.md) |
 | **`v1.0.41-arm64.5`** | 補齊對應 UI：設定頁新增 SenseVoice 即時狀態／下載進度／一鍵下載與自動分行提示、更名「語音辨識模型」、修正熱詞頁說明與強度拉桿標示、歷史紀錄新增 SenseVoice 中英雙語重辨按鈕 | [更新說明](docs/release-notes/v1.0.41-arm64.5.md) |

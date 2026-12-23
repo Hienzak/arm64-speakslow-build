@@ -1740,7 +1740,7 @@ class SherpaManager {
       // 設定新的熱詞列表
       const result = await this.setHotwords({
         enabled: currentConfig.enabled !== false,
-        score: currentConfig.score || 1.5,
+        score: currentConfig.score ?? 2.0,
         words: words,
       });
 
@@ -1786,7 +1786,7 @@ class SherpaManager {
       // 設定新的熱詞列表
       const result = await this.setHotwords({
         enabled: currentConfig.enabled !== false,
-        score: currentConfig.score || 1.5,
+        score: currentConfig.score ?? 2.0,
         words: words,
       });
 

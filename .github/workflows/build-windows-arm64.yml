@@ -90,14 +90,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv/Scripts/python.exe -m pip install -r requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./.venv/Scripts/python.exe -c "import platform, sherpa_onnx, numpy, pypinyin, edge_tts, PyInstaller, text_processing as tp, power_qos; assert platform.machine().upper() == 'ARM64'; out = tp.to_traditional('这是一个简体中文账号测试'); assert out == '這是一個簡體中文帳號測試', out; hw = tp.apply_offline_hotwords('台機電用fast api跑生生慢', ['台積電', 'FastAPI', '聲聲慢']); assert hw == '台積電用FastAPI跑聲聲慢', hw; print('SMOKE_OK:', platform.machine(), sherpa_onnx.__version__, out, hw)"
+          ./.venv/Scripts/python.exe -c "import platform, sherpa_onnx, numpy, pypinyin, edge_tts, PyInstaller, text_processing as tp, power_qos; assert platform.machine().upper() == 'ARM64'; out = tp.to_traditional('这是一个简体中文账号测试'); assert out == '這是一個簡體中文帳號測試', out; hw = tp.apply_offline_hotwords('發出議警與預緊去台機電用fast api跑生生慢', ['台積電', 'FastAPI', '聲聲慢', '預警'], score=3.0); assert hw == '發出預警與預警去台積電用FastAPI跑聲聲慢', hw; print('SMOKE_OK:', platform.machine(), sherpa_onnx.__version__, out, hw)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./.venv/Scripts/python.exe -m unittest discover -s test -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Python backend (PyInstaller native ARM64)
         shell: pwsh
-        run: npm run build:backend
+        run: |
+          npm run build:backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "build_pyi/dist/sherpa_server/_internal/pypinyin/pinyin_dict.json")) {
+            throw "PyInstaller bundle missing _internal/pypinyin/pinyin_dict.json"
+          }
+          Write-Host "PyInstaller pypinyin data verified OK"
 
       - name: Mandatory PE verification (PyInstaller sherpa_server backend)
         shell: pwsh

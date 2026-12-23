@@ -37,6 +37,8 @@ from text_processing import (
     set_custom_emojis,
     get_builtin_emojis,
     apply_offline_hotwords,
+    extract_hotword_redups,
+    format_hotword_for_streaming,
 )
 
 # 設置日誌
@@ -271,11 +273,12 @@ class SherpaServer:
         # 串流會話管理
         self.streaming_sessions = {}  # session_id -> stream object
 
-        # 熱詞設定
+        # 熱詞設定（從 hotwords_config.json 載入持久化的開關與強度，預設 2.0 均衡模式）
         self.hotwords_file = None  # 熱詞檔案路徑
-        self.hotwords_score = 1.5  # 熱詞分數 (1.0-3.0)
+        self.hotwords_score = 2.0  # 熱詞分數 (1.0-3.0)
         self.hotwords_enabled = True  # 是否啟用熱詞
         self._user_hotwords_cache = None  # (mtime_ns, size, words) 快取，避免每次轉錄重讀磁碟
+        self._load_hotwords_config()
 
         # 串流 VAD 設定
         self.streaming_vad_enabled = True  # 串流模式啟用 VAD
@@ -1063,8 +1066,13 @@ class SherpaServer:
 
             # 檢查是否啟用熱詞功能
             if self.hotwords_enabled:
-                # 取得所有熱詞（內建 + 使用者）
-                all_words = self._get_all_hotwords()
+                # 取得所有熱詞（內建 + 使用者）；使用者熱詞自動轉成 Zipformer 吃得下的「簡體＋逐字空白」
+                all_words = list(self._BUILTIN_HOTWORDS)
+                user_raw_words = self._load_hotwords_file()
+                for raw_w in user_raw_words:
+                    fmt_w = format_hotword_for_streaming(raw_w)
+                    if fmt_w and fmt_w not in all_words:
+                        all_words.append(fmt_w)
 
                 if all_words and len(all_words) > 0:
                     # 寫入臨時熱詞檔案供辨識器使用
@@ -1075,7 +1083,7 @@ class SherpaServer:
                                 f.write(f"{word}\n")
                         hotwords_file = hotwords_path
                         decoding_method = "modified_beam_search"
-                        user_count = len(self._load_hotwords_file())
+                        user_count = len(user_raw_words)
                         builtin_count = len(self._BUILTIN_HOTWORDS)
                         logger.info(f"啟用熱詞功能: {len(all_words)} 個詞 (內建:{builtin_count}, 使用者:{user_count}), score={hotwords_score}, decoding={decoding_method}")
                     except Exception as e:
@@ -1352,10 +1360,27 @@ class SherpaServer:
 
             logger.info(f"串流會話結束: {session_id}, 結果: {text_with_punc[:50] if text_with_punc else '(空)'}...")
 
+            user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
+            extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
+            stream_final = to_traditional(
+                strip_short_trailing_period(
+                    localize_english_punct(
+                        format_lists(
+                            apply_punct_rules(
+                                clean_transcript(text_with_punc, extra_valid_redup=extra_redups)
+                            )
+                        )
+                    )
+                )
+            )
+            if user_hotwords:
+                stream_final = apply_offline_hotwords(stream_final, user_hotwords, score=self.hotwords_score)
+            stream_final = apply_emoji(stream_final)
+
             return {
                 "success": True,
                 "session_id": session_id,
-                "final_text": apply_emoji(to_traditional(strip_short_trailing_period(localize_english_punct(format_lists(apply_punct_rules(clean_transcript(text_with_punc))))))),
+                "final_text": stream_final,
                 "raw_text": to_traditional(raw_text),
                 "duration": round(duration, 2),
                 "process_time": round(elapsed, 2),
@@ -1486,17 +1511,18 @@ class SherpaServer:
             # 與一般逐字稿路徑完全獨立（options.segments 才啟用），零回歸。
             if options.get("segments"):
                 user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
+                extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
                 def _finalize_line(raw):
                     if not raw or not raw.strip():
                         return ""
-                    cleaned = clean_transcript(raw)
+                    cleaned = clean_transcript(raw, extra_valid_redup=extra_redups)
                     # SenseVoice 開 use_itn=True 已內建標點，跳過 ct-transformer 避免重複標點
                     puncted = cleaned if use_sensevoice else self._add_punctuation(cleaned)
                     line = apply_punct_rules(puncted)
                     line = localize_english_punct(line)
                     line = to_traditional(strip_short_trailing_period(line))
                     if user_hotwords:
-                        line = apply_offline_hotwords(line, user_hotwords)
+                        line = apply_offline_hotwords(line, user_hotwords, score=self.hotwords_score)
                     line = apply_emoji(line)
                     return line.replace("\n", " ").strip()
 
@@ -1612,9 +1638,11 @@ class SherpaServer:
                 else:
                     text = (stream.result.text or "").strip()
 
-            # 文字清理：全形英文→半形 + 去口吃重複（保留正常疊字、保留換行）
+            # 文字清理：全形英文→半形 + 去口吃重複（保留正常疊字與熱詞疊字名、保留換行）
             _decode_ms = (time.time() - start_time) * 1000  # 含 gate；decode 為主
-            text = clean_transcript(text)
+            user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
+            extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
+            text = clean_transcript(text, extra_valid_redup=extra_redups)
 
             elapsed = time.time() - start_time
             rtf = elapsed / duration
@@ -1639,10 +1667,11 @@ class SherpaServer:
             text_with_punc = localize_english_punct(text_with_punc)
 
             final_text = to_traditional(strip_short_trailing_period(text_with_punc))
-            if self.hotwords_enabled:
-                user_hotwords = self._get_user_hotwords()
-                if user_hotwords:
-                    final_text = apply_offline_hotwords(final_text, user_hotwords)
+            if user_hotwords:
+                before_hw = final_text
+                final_text = apply_offline_hotwords(final_text, user_hotwords, score=self.hotwords_score)
+                if final_text != before_hw:
+                    logger.info(f"熱詞修正生效 (score={self.hotwords_score:.1f}): '{before_hw[:60]}' -> '{final_text[:60]}'")
             final_text = apply_emoji(final_text)
 
             _total_ms = (time.time() - start_time) * 1000
@@ -1778,6 +1807,41 @@ class SherpaServer:
         user_data_dir = os.environ.get("ELECTRON_USER_DATA", ".")
         return os.path.join(user_data_dir, "hotwords.txt")
 
+    def _get_hotwords_config_path(self):
+        """取得熱詞設定檔路徑（持久化 enabled 與 score，重開軟體不歸零）"""
+        user_data_dir = os.environ.get("ELECTRON_USER_DATA", ".")
+        return os.path.join(user_data_dir, "hotwords_config.json")
+
+    def _load_hotwords_config(self):
+        cfg_path = self._get_hotwords_config_path()
+        if not os.path.exists(cfg_path):
+            return
+        try:
+            with open(cfg_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if "enabled" in data:
+                    self.hotwords_enabled = bool(data["enabled"])
+                if "score" in data:
+                    self.hotwords_score = max(1.0, min(3.0, float(data["score"])))
+            logger.info(f"載入熱詞設定: enabled={self.hotwords_enabled}, score={self.hotwords_score}")
+        except Exception as e:
+            logger.warning(f"載入熱詞設定檔失敗（改用預設值）: {e}")
+
+    def _save_hotwords_config(self):
+        cfg_path = self._get_hotwords_config_path()
+        try:
+            os.makedirs(os.path.dirname(cfg_path) or '.', exist_ok=True)
+            with open(cfg_path, 'w', encoding='utf-8') as f:
+                json.dump(
+                    {"enabled": self.hotwords_enabled, "score": self.hotwords_score},
+                    f,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+        except Exception as e:
+            logger.warning(f"儲存熱詞設定檔失敗: {e}")
+
     def _load_hotwords_file(self):
         """從檔案載入熱詞"""
         hotwords_path = self._get_hotwords_path()
@@ -1885,6 +1949,9 @@ class SherpaServer:
                     self._user_hotwords_cache = None
                     changed = True
                     logger.info(f"更新熱詞列表: {len(words)} 個詞")
+
+            if changed:
+                self._save_hotwords_config()
 
             # 如果有變更且串流辨識器已初始化，需要重新初始化
             if changed and self.streaming_initialized:

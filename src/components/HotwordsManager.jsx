@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Target, Plus, X, AlertTriangle, ToggleLeft, ToggleRight } from "lucide-react";
 import { toast } from "sonner";
 
@@ -9,10 +9,42 @@ import { toast } from "sonner";
 const HotwordsManager = ({ t }) => {
   const [hotwordsEnabled, setHotwordsEnabled] = useState(true);
   const [hotwords, setHotwords] = useState([]);
-  const [hotwordsScore, setHotwordsScore] = useState(1.5);
+  const [hotwordsScore, setHotwordsScore] = useState(2.0);
   const [newWord, setNewWord] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const scoreTimeoutRef = useRef(null);
+  const pendingScoreRef = useRef(null);
+  const latestStateRef = useRef({ enabled: true, score: 2.0, words: [] });
+  latestStateRef.current = { enabled: hotwordsEnabled, score: hotwordsScore, words: hotwords };
+
+  const persistScoreNow = useCallback(async (overrideScore = null) => {
+    if (scoreTimeoutRef.current) {
+      clearTimeout(scoreTimeoutRef.current);
+      scoreTimeoutRef.current = null;
+    }
+    const targetScore = overrideScore ?? pendingScoreRef.current;
+    pendingScoreRef.current = null;
+    if (targetScore == null || !window.electronAPI) return;
+    try {
+      await window.electronAPI.setHotwords({
+        enabled: latestStateRef.current.enabled,
+        score: targetScore,
+        words: latestStateRef.current.words,
+      });
+    } catch (error) {
+      console.error("更新熱詞強度失敗:", error);
+    }
+  }, []);
+
+  // 關閉設定頁時立刻把尚未存檔的強度寫入後端
+  useEffect(() => {
+    return () => {
+      if (pendingScoreRef.current != null) {
+        persistScoreNow(pendingScoreRef.current);
+      }
+    };
+  }, [persistScoreNow]);
 
   // 載入熱詞設定
   const loadHotwords = useCallback(async () => {
@@ -24,7 +56,7 @@ const HotwordsManager = ({ t }) => {
       if (result.success) {
         setHotwordsEnabled(result.enabled !== false);
         setHotwords(result.words || []);
-        setHotwordsScore(result.score || 1.5);
+        setHotwordsScore(result.score ?? 2.0);
       }
     } catch (error) {
       console.error("載入熱詞設定失敗:", error);
@@ -79,12 +111,15 @@ const HotwordsManager = ({ t }) => {
       return;
     }
 
-    if (word.length > 32) {
-      toast.error(t?.("settings.hotwords.tooLong") || "熱詞不應超過 32 個字元");
+    if (word.length > 64) {
+      toast.error(t?.("settings.hotwords.tooLong") || "熱詞不應超過 64 個字元");
       return;
     }
 
     try {
+      if (pendingScoreRef.current != null) {
+        await persistScoreNow(pendingScoreRef.current);
+      }
       if (window.electronAPI) {
         const result = await window.electronAPI.addHotword(word);
         if (result.success) {
@@ -126,38 +161,40 @@ const HotwordsManager = ({ t }) => {
     }
   };
 
-  // 更新熱詞強度
-  const handleScoreChange = async (newScore) => {
+  // 更新熱詞強度（拖曳時短延遲去抖動，放開滑鼠／鍵盤立即寫入）
+  const handleScoreChange = (newScore) => {
     const score = parseFloat(newScore);
     setHotwordsScore(score);
+    pendingScoreRef.current = score;
 
-    // 延遲儲存，避免頻繁更新
-    if (window.scoreUpdateTimeout) {
-      clearTimeout(window.scoreUpdateTimeout);
+    if (scoreTimeoutRef.current) {
+      clearTimeout(scoreTimeoutRef.current);
     }
-
-    window.scoreUpdateTimeout = setTimeout(async () => {
-      try {
-        if (window.electronAPI) {
-          await window.electronAPI.setHotwords({
-            enabled: hotwordsEnabled,
-            score: score,
-            words: hotwords,
-          });
-        }
-      } catch (error) {
-        console.error("更新熱詞強度失敗:", error);
-      }
-    }, 500);
+    scoreTimeoutRef.current = setTimeout(() => {
+      persistScoreNow(score);
+    }, 150);
   };
 
-  // 取得強度描述
+  // 取得強度描述與對應離線容錯行為說明
   const getScoreLabel = (score) => {
     if (score <= 1.3) return t?.("settings.hotwords.scoreMild") || "輕微";
     if (score <= 1.7) return t?.("settings.hotwords.scoreLow") || "偏低";
-    if (score <= 2.3) return t?.("settings.hotwords.scoreMedium") || "中等";
+    if (score <= 2.4) return t?.("settings.hotwords.scoreMedium") || "標準";
     if (score <= 2.7) return t?.("settings.hotwords.scoreHigh") || "偏高";
     return t?.("settings.hotwords.scoreStrong") || "強烈";
+  };
+
+  const getScoreModeHint = (score) => {
+    if (score < 1.8) {
+      return t?.("settings.hotwords.scoreHintLow") ||
+        "保守模式：台灣模糊音（平捲舌／前後鼻音）＋多音字，2 字熱詞需聲調相符（誤傷最低）。";
+    }
+    if (score < 2.5) {
+      return t?.("settings.hotwords.scoreHintMedium") ||
+        "均衡模式（推薦）：2 字熱詞放寬聲調，3 字以上容許 1 字近音偏差。";
+    }
+    return t?.("settings.hotwords.scoreHintStrong") ||
+      "強烈模式（人名優先）：開啟高近音容錯，2 字也允許同聲調近音修正（如 ü↔i、博安 → 柏翰），3 字以上擴大近音比對。";
   };
 
   // Enter 鍵新增
@@ -265,8 +302,8 @@ const HotwordsManager = ({ t }) => {
             value={newWord}
             onChange={(e) => setNewWord(e.target.value)}
             onKeyPress={handleKeyPress}
-            placeholder={t?.("settings.hotwords.placeholder") || "例如：台積電、FastAPI、聲聲慢..."}
-            maxLength={32}
+            placeholder={t?.("settings.hotwords.placeholder") || "例如：陳柏翰、台積電、FastAPI，或 柏翰=博涵,博安"}
+            maxLength={64}
             disabled={hotwords.length >= 50}
             className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
           />
@@ -285,7 +322,7 @@ const HotwordsManager = ({ t }) => {
       <div className="mb-4">
         <div className="flex items-center justify-between mb-2">
           <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
-            {t?.("settings.hotwords.score") || "熱詞強度（僅串流模式）"}
+            {t?.("settings.hotwords.score") || "熱詞強度（離線與串流皆生效）"}
           </label>
           <span className="text-sm font-medium text-orange-600 dark:text-orange-400">
             {hotwordsScore.toFixed(1)} - {getScoreLabel(hotwordsScore)}
@@ -298,13 +335,19 @@ const HotwordsManager = ({ t }) => {
           step="0.1"
           value={hotwordsScore}
           onChange={(e) => handleScoreChange(e.target.value)}
+          onMouseUp={(e) => persistScoreNow(parseFloat(e.target.value))}
+          onTouchEnd={(e) => persistScoreNow(parseFloat(e.target.value))}
+          onKeyUp={(e) => persistScoreNow(parseFloat(e.target.value))}
           className="w-full h-2 bg-gray-200 dark:bg-gray-600 rounded-lg appearance-none cursor-pointer accent-orange-500"
         />
         <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400 mt-1">
           <span>1.0 {t?.("settings.hotwords.scoreMild") || "輕微"}</span>
-          <span>2.0 {t?.("settings.hotwords.scoreMedium") || "中等"}</span>
+          <span>2.0 {t?.("settings.hotwords.scoreMedium") || "標準"}</span>
           <span>3.0 {t?.("settings.hotwords.scoreStrong") || "強烈"}</span>
         </div>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5 leading-relaxed">
+          {getScoreModeHint(hotwordsScore)}
+        </p>
       </div>
 
       {/* 警告提示 */}
@@ -323,7 +366,7 @@ const HotwordsManager = ({ t }) => {
         <p className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
           <strong>{t?.("settings.hotwords.tipTitle") || "使用提示"}：</strong>
           {t?.("settings.hotwords.tipContent") ||
-            "支援 2～32 字元，可直接輸入繁體中文或英文（不用加空格）。離線模式下：中文 3 字以上會修同音錯字、2 字需聲調相符防誤傷、英文會自動修正大小寫與被拆開的空白；「熱詞強度」拉桿僅影響串流模式。"}
+            "可直接輸入中文人名、專有名詞或英文（免加空格）。已內建多音字與台灣模糊音（平捲舌、前後鼻音）；若人名常被聽成高頻詞，可將上方強度拉到「強烈（2.5 以上）」，或直接用「正字=錯字1,錯字2」鎖定替換（例：柏翰=博涵,博安）。"}
         </p>
       </div>
     </div>

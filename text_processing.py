@@ -91,15 +91,16 @@ def _is_cjk(ch):
     return 0x4E00 <= ord(ch) <= 0x9FFF
 
 
-def collapse_repeats(text):
-    """去除口吃式重複字，但保留有效疊字。
-    - XX 在白名單（慢慢、謝謝、看看...）→ 保留 2 個
+def collapse_repeats(text, extra_valid_redup=None):
+    """去除口吃式重複字，但保留有效疊字（含使用者熱詞中的疊字名，如 珊珊/婷婷）。
+    - XX 在白名單（慢慢、謝謝、看看...或熱詞疊字）→ 保留 2 個
     - 前或後也是「不同字的疊字」→ 視為 AABB 疊詞（吃吃喝喝、開開心心）→ 保留 2 個
     - 否則視為口吃 → 收成 1 個（吃吃牛肉→吃牛肉、我我→我）
     - 非中文（英文/數字/標點）不動
     """
     if not text:
         return text
+    valid_redup = _VALID_REDUP if not extra_valid_redup else (_VALID_REDUP | set(extra_valid_redup))
     # 先切成連續段 (字, 次數)
     runs = []
     i, n = 0, len(text)
@@ -116,7 +117,7 @@ def collapse_repeats(text):
         if run >= 2 and _is_cjk(ch):
             prev_dup = k > 0 and runs[k - 1][1] >= 2 and runs[k - 1][0] != ch and _is_cjk(runs[k - 1][0])
             next_dup = k + 1 < len(runs) and runs[k + 1][1] >= 2 and runs[k + 1][0] != ch and _is_cjk(runs[k + 1][0])
-            if (ch + ch) in _VALID_REDUP or prev_dup or next_dup:
+            if (ch + ch) in valid_redup or prev_dup or next_dup:
                 out.append(ch * 2)   # 有效疊字 / AABB 疊詞 → 保留 2
             else:
                 out.append(ch)       # 口吃 → 收成 1
@@ -546,13 +547,13 @@ def arabic_numerals(text):
     return _CN_DIGIT_RUN.sub(lambda m: "".join(_CN_DIGIT[c] for c in m.group(0)), text)
 
 
-def clean_transcript(text):
+def clean_transcript(text, extra_valid_redup=None):
     """辨識前清理（標點之前）：全形→半形 + 合併英文 + 去口吃 + 語助詞正規化 + 數字還原"""
     if not text:
         return text
     text = normalize_ascii_width(text)
     text = merge_spaced_letters(text)
-    text = collapse_repeats(text)
+    text = collapse_repeats(text, extra_valid_redup=extra_valid_redup)
     text = collapse_phrase_repeats(text)
     text = normalize_interjections(text)
     text = fix_tw_pronunciation(text)
@@ -561,23 +562,122 @@ def clean_transcript(text):
 
 
 # =========================================================================
-# 離線熱詞後處理（Paraformer / SenseVoice 原生不支援 hotwords_file）
-# - 中文熱詞 ≥ 3 字：無聲調拼音滑動視窗比對（防同音誤辨，如 台機電 → 台積電）
-# - 中文熱詞 = 2 字：帶聲調精準拼音比對（降低誤蓋日常雙字詞風險）
-# - 英文／中英夾雜熱詞：不分大小寫、容忍 ASR 拆空白（如 fast api → FastAPI），
-#   並以非英數邊界保護（支援 C++、Next.js 等含符號詞）
+# 離線／串流共用熱詞後處理（支援台灣國語模糊音、多音字、強度分級與別名替換）
+# - 別名語法：正字=錯字1,錯字2（或全形 ＝ / 、 / ，），於任何強度皆優先精準替換
+# - 多音字與台灣異音：使用 pypinyin heteronym=True + 台灣常見姓氏／人名補音
+# - 台灣模糊音：平捲舌（zh/ch/sh↔z/c/s）與前後鼻音（en↔eng、in↔ing、an↔ang）
+# - 強度分級（對應 UI「熱詞強度」拉桿 1.0～3.0）：
+#   * 溫和 (<1.8)：2 字中文採台灣模糊音＋同聲調（例如 預緊→預警，且太急不誤改台積）；≥3 字台灣模糊音不限聲調
+#   * 標準 (1.8～2.4)：2 字放寬聲調；≥3 字額外容忍 1 字核心近音（ü↔i、n↔l、f↔h、r↔l、huang↔wang 等）
+#   * 強烈 (>=2.5)：2 字開放「1 字模糊音＋1 字同聲調高近音對」（如 ü↔i、博安→柏翰）；
+#                   ≥3 字開放更廣近音容錯（如 林心儀→林欣穎、陳博安→陳柏翰）
+# - 英文／中英夾雜熱詞：不分大小寫、容忍 ASR 拆空白（如 fast api → FastAPI）
 # =========================================================================
 
 try:
     from pypinyin import lazy_pinyin as _lazy_pinyin, Style as _PinyinStyle
-except Exception:
+except Exception as _pyp_err:
     _lazy_pinyin = None
     _PinyinStyle = None
+    logger_init.warning(f"pypinyin 不可用，離線中文熱詞拼音比對將停用: {_pyp_err}")
 
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _CJK_SPACED_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
 _ASCII_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|\d+|[^\sA-Za-z0-9]+")
+_ALIAS_ITEM_RE = re.compile(r"[,，、;；]+")
 _HOTWORD_INDEX_CACHE = {"key": None, "value": None}
+_CHAR_SYLLABLE_CACHE = {}
+
+_PINYIN_INITIALS = (
+    "zh", "ch", "sh",
+    "b", "p", "m", "f", "d", "t", "n", "l",
+    "g", "k", "h", "j", "q", "x", "r", "z", "c", "s", "y", "w",
+)
+
+# 台灣常見姓氏／人名／現代常用破音字與兩岸異音補充（避免 pypinyin heteronym 帶入康熙冷僻古音如「台→si4」「移→yi4」）
+_TW_EXTRA_PINYIN = {
+    "柏": ("bo2", "bai3"),
+    "曾": ("zeng1", "ceng2"),
+    "沈": ("shen3", "chen2"),
+    "單": ("shan4", "dan1"), "单": ("shan4", "dan1"),
+    "解": ("xie4", "jie3"),
+    "查": ("zha1", "cha2"),
+    "區": ("ou1", "qu1"), "区": ("ou1", "qu1"),
+    "仇": ("qiu2", "chou2"),
+    "任": ("ren2", "ren4"),
+    "樂": ("le4", "yue4"), "乐": ("le4", "yue4"),
+    "和": ("he2", "han4"),
+    "茜": ("qian4", "xi1"),
+    "微": ("wei2", "wei1"),
+    "期": ("qi2", "qi1"),
+    "企": ("qi4", "qi3"),
+    "亞": ("ya3", "ya4"), "亚": ("ya3", "ya4"),
+    "究": ("jiu4", "jiu1"),
+    "寂": ("ji2", "ji4"),
+    "夕": ("xi4", "xi1"),
+    "液": ("ye4", "yi4"),
+    "暫": ("zhan4", "zan4"), "暂": ("zhan4", "zan4"),
+    "淳": ("chun2", "zhun1"),
+    "雋": ("jun4", "juan4"), "隽": ("jun4", "juan4"),
+    "華": ("hua2", "hua4"), "华": ("hua2", "hua4"),
+    "紀": ("ji4", "ji3"), "纪": ("ji4", "ji3"),
+    "朴": ("piao2", "pu3"),
+    "長": ("chang2", "zhang3"), "长": ("chang2", "zhang3"),
+    "重": ("chong2", "zhong4"),
+    "行": ("xing2", "hang2"),
+    "朝": ("chao2", "zhao1"),
+    "盛": ("sheng4", "cheng2"),
+    "都": ("du1", "dou1"),
+    "曲": ("qu1", "qu3"),
+    "殷": ("yin1", "yan1"),
+    "蓋": ("ge3", "gai4"), "盖": ("ge3", "gai4"),
+    "繆": ("miao4", "mou2"), "缪": ("miao4", "mou2"),
+    "燕": ("yan1", "yan4"),
+}
+
+_FUZZY_INITIAL_MAP = {"zh": "z", "ch": "c", "sh": "s"}
+# 僅合併純前後鼻音尾（en/in/an ↔ eng/ing/ang）；不動 iang/uang，避免把「江/建」「黃/煥」混成一團
+_FUZZY_FINAL_MAP = {"eng": "en", "ing": "in", "ang": "an"}
+
+_CORE_NEAR_FINALS_UMLAUT = frozenset({
+    frozenset(("u", "i")),
+    frozenset(("v", "i")),
+    frozenset(("un", "in")),
+    frozenset(("uan", "ian")),
+    frozenset(("ue", "ie")),
+})
+_UMLAUT_INITIALS = frozenset(("y", "j", "q", "x", "l", "n"))
+_CORE_NEAR_INITIAL_PAIRS = frozenset({
+    frozenset(("n", "l")),
+    frozenset(("f", "h")),
+    frozenset(("r", "l")),
+})
+_CORE_NEAR_WHOLE_PAIRS = frozenset({
+    frozenset(("huang", "wan")),
+    frozenset(("huan", "wan")),
+    frozenset(("hui", "wei")),
+})
+_WIDE_NEAR_FINAL_PAIRS = frozenset({
+    frozenset(("in", "i")),
+    frozenset(("un", "en")),
+    frozenset(("uan", "an")),
+    frozenset(("ian", "in")),
+    frozenset(("uo", "o")),
+    frozenset(("ou", "o")),
+    frozenset(("ei", "i")),
+    frozenset(("ai", "an")),
+    frozenset(("ao", "ou")),
+})
+_WIDE_NEAR_INITIAL_PAIRS = frozenset({
+    frozenset(("b", "p")),
+    frozenset(("d", "t")),
+    frozenset(("g", "k")),
+    frozenset(("j", "q")),
+    frozenset(("z", "c")),
+    frozenset(("x", "s")),
+    frozenset(("j", "z")),
+    frozenset(("q", "c")),
+})
 
 
 def _normalize_hotword(word):
@@ -587,6 +687,218 @@ def _normalize_hotword(word):
     # 相容舊版 Zipformer 格式（如「声 声 慢」或「台 積 電」）：收掉中文字之間的空白
     w = _CJK_SPACED_RE.sub("", w)
     return w
+
+
+def parse_hotword_entry(raw):
+    """解析單行熱詞：支援一般詞（「柏翰」）與別名語法（「柏翰=博涵,博安」）。
+    回傳 (target_word, [alias1, alias2, ...])。
+    """
+    s = (raw or "").strip()
+    if not s:
+        return "", []
+    parts = re.split(r"[=＝]", s, maxsplit=1)
+    target = _normalize_hotword(parts[0])
+    aliases = []
+    if len(parts) == 2 and parts[1].strip():
+        for item in _ALIAS_ITEM_RE.split(parts[1]):
+            a = _normalize_hotword(item)
+            if a and a != target:
+                aliases.append(a)
+    return target, aliases
+
+
+def extract_hotword_redups(words):
+    """從使用者熱詞中抽出疊字（如 王珊珊 → 珊珊），避免 clean_transcript 的去口吃把疊字人名砍成兩字。"""
+    redups = set()
+    if not words:
+        return redups
+    for raw in words:
+        target, aliases = parse_hotword_entry(raw)
+        for item in [target, *aliases]:
+            for i in range(len(item) - 1):
+                if item[i] == item[i + 1] and _is_cjk(item[i]):
+                    redups.add(item[i] * 2)
+    return redups
+
+
+def format_hotword_for_streaming(raw):
+    """把使用者熱詞轉為串流 Zipformer 吃得下的「簡體＋中文逐字空白」格式（去掉別名段）。"""
+    target, _ = parse_hotword_entry(raw)
+    if not target:
+        return ""
+    simp = to_simplified(target)
+    # 若含中文，在中文字之間補空白（英數片段保持相連，避免拆壞英文單字）
+    tokens = re.findall(r"[\u4e00-\u9fff]|[^\u4e00-\u9fff\s]+", simp)
+    return " ".join(tokens)
+
+
+def _parse_syllable(raw_syl):
+    """將帶聲調拼音（如 qing2 / yu4 / lv3）正規化為 (fuzzy_init, fuzzy_final, tone, fuzzy_whole)。"""
+    s = (raw_syl or "").strip().lower().replace("u:", "v").replace("ü", "v")
+    if not s:
+        return None
+    if s[-1] in "12345":
+        tone = int(s[-1])
+        base = s[:-1]
+    else:
+        tone = 5
+        base = s
+    if not base:
+        return None
+    init = ""
+    for cand in _PINYIN_INITIALS:
+        if base.startswith(cand):
+            init = cand
+            break
+    final = base[len(init):]
+    fi = _FUZZY_INITIAL_MAP.get(init, init)
+    ff = _FUZZY_FINAL_MAP.get(final, final)
+    return (fi, ff, tone, fi + ff)
+
+
+def _char_syllables(ch, primary_raw=None):
+    """取得單一中文字的現代常用讀音集合（主讀音 + 台灣補音，排除冷僻古音）。"""
+    cache_key = (ch, primary_raw)
+    cached = _CHAR_SYLLABLE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    raw_list = []
+    if primary_raw:
+        raw_list.append(primary_raw)
+    elif _lazy_pinyin is not None and _PinyinStyle is not None:
+        res = _lazy_pinyin(
+            ch,
+            style=_PinyinStyle.TONE3,
+            neutral_tone_with_five=True,
+        )
+        if res:
+            raw_list.append(res[0])
+    extra = _TW_EXTRA_PINYIN.get(ch)
+    if extra:
+        raw_list.extend(extra)
+    parsed = []
+    seen = set()
+    for r in raw_list:
+        p = _parse_syllable(r)
+        if p and p not in seen:
+            seen.add(p)
+            parsed.append(p)
+    result = tuple(parsed)
+    _CHAR_SYLLABLE_CACHE[cache_key] = result
+    return result
+
+
+def _text_char_syllables(s):
+    """以詞組上下文取每字主讀音（lazy_pinyin），再疊加台灣補音，兼顧上下文精準度與多音字。"""
+    if _lazy_pinyin is None or _PinyinStyle is None:
+        return tuple(() for _ in s)
+    py = _lazy_pinyin(s, style=_PinyinStyle.TONE3, neutral_tone_with_five=True)
+    if len(py) == len(s):
+        return tuple(_char_syllables(ch, primary_raw=py[idx]) for idx, ch in enumerate(s))
+    return tuple(_char_syllables(ch) for ch in s)
+
+
+def _is_core_near(s1, s2):
+    """台灣國語高混淆近音對（不含已完全相同的模糊音）：
+    - ü ↔ i 族（yu↔yi、ju↔ji、qu↔qi、xu↔xi、jun↔jin 君/靜、xun↔xin 勳/欣、xuan↔xian 軒/賢）
+    - n↔l、f↔h、r↔l（同韻母）
+    - h↔w / h↔空（huang↔wang 黃/王、huan↔wan、hui↔wei、han↔an 翰/安）
+    """
+    fi1, ff1, _, w1 = s1
+    fi2, ff2, _, w2 = s2
+    if fi1 == fi2 and fi1 in _UMLAUT_INITIALS and frozenset((ff1, ff2)) in _CORE_NEAR_FINALS_UMLAUT:
+        return True
+    if ff1 == ff2 and frozenset((fi1, fi2)) in _CORE_NEAR_INITIAL_PAIRS:
+        return True
+    if ff1 == ff2 and ((fi1 == "h" and fi2 == "") or (fi2 == "h" and fi1 == "")):
+        return True
+    if frozenset((w1, w2)) in _CORE_NEAR_WHOLE_PAIRS:
+        return True
+    return False
+
+
+def _is_wide_near(s1, s2):
+    """較寬近音對（僅限 ≥3 字熱詞且強烈模式，並要求其餘字已模糊音命中）：
+    包含 yin↔yi（穎/儀）、相近鼻音尾、清濁/發音部位相近聲母。
+    """
+    if _is_core_near(s1, s2):
+        return True
+    fi1, ff1, _, _ = s1
+    fi2, ff2, _, _ = s2
+    if fi1 == fi2 and frozenset((ff1, ff2)) in _WIDE_NEAR_FINAL_PAIRS:
+        return True
+    if ff1 == ff2 and frozenset((fi1, fi2)) in _WIDE_NEAR_INITIAL_PAIRS:
+        return True
+    return False
+
+
+def _char_pair_relation(cand_syls, hw_syls):
+    """比較兩個中文字的讀音集合，回傳最精準的匹配等級：
+    0 = 台灣模糊音 + 同聲調（最準）
+    1 = 台灣模糊音（異聲調）
+    2 = 核心近音對 + 同聲調（如 yi4 ↔ yu4）
+    3 = 核心近音對（異聲調）
+    4 = 較寬近音對（不限聲調）
+    None = 不相近
+    """
+    best = None
+    for a in cand_syls:
+        for b in hw_syls:
+            if a[0] == b[0] and a[1] == b[1]:
+                if a[2] == b[2]:
+                    return 0
+                if best is None or 1 < best:
+                    best = 1
+            elif _is_core_near(a, b):
+                rel = 2 if a[2] == b[2] else 3
+                if best is None or rel < best:
+                    best = rel
+            elif _is_wide_near(a, b):
+                if best is None or 4 < best:
+                    best = 4
+    return best
+
+
+def _match_cjk_hotword(cand_char_syls, hw_char_syls, score):
+    """根據強度分級（score: 1.0~3.0）判斷候選中文片段是否命中熱詞。
+    回傳 match_rank（數字越小越精準），不命中回傳 None。
+    """
+    L = len(hw_char_syls)
+    rels = []
+    for k in range(L):
+        rel = _char_pair_relation(cand_char_syls[k], hw_char_syls[k])
+        if rel is None:
+            return None
+        rels.append(rel)
+
+    if L == 2:
+        # 2 字皆模糊音命中
+        if rels[0] <= 1 and rels[1] <= 1:
+            if rels[0] == 0 and rels[1] == 0:
+                return 0  # 全同聲調模糊音：三檔皆中（例如 預緊 → 預警）
+            if score >= 1.8:
+                return 1  # 異聲調模糊音：標準／強烈皆中（例如 關羽 → 冠宇）
+            return None   # 溫和模式防誤傷（太急不誤改台積）
+        # 強烈模式 (>=2.5)：1 字模糊音命中 + 1 字同聲調核心近音對（例如 yi4 jing3 → yu4 jing3）
+        if score >= 2.5:
+            fuzzy_cnt = sum(1 for r in rels if r <= 1)
+            core_same_tone_cnt = sum(1 for r in rels if r == 2)
+            if fuzzy_cnt == 1 and core_same_tone_cnt == 1:
+                return 2
+        return None
+
+    # L >= 3
+    fuzzy_cnt = sum(1 for r in rels if r <= 1)
+    if fuzzy_cnt == L:
+        return 0 if all(r == 0 for r in rels) else 1
+    # 允許最多 1 個字為近音偏差（其餘 L-1 ≥ 2 字必須台灣模糊音命中）
+    if fuzzy_cnt == L - 1:
+        other = max(rels)
+        if score >= 1.8 and other <= 3:
+            return 2  # 標準／強烈：核心近音 1 字（王怡君 → 黃怡君、林依靜 → 林怡君）
+        if score >= 2.5 and other <= 4:
+            return 3  # 強烈：較寬近音 1 字（林心儀 → 林欣穎、陳博安 → 陳柏翰）
+    return None
 
 
 def _build_ascii_hotword_regex(word):
@@ -635,39 +947,47 @@ def _build_mixed_hotword_regex(word):
     return f"{prefix}{inner}{suffix}"
 
 
-def _pinyin_for_cjk(s, toned):
-    if _lazy_pinyin is None or _PinyinStyle is None:
-        return None
-    style = _PinyinStyle.TONE3 if toned else _PinyinStyle.NORMAL
-    kwargs = {"style": style}
-    if toned:
-        kwargs["neutral_tone_with_five"] = True
-    py = _lazy_pinyin(s, **kwargs)
-    if len(py) == len(s):
-        return tuple(py)
-    # 罕見字導致長度不一致時退回逐字計算，確保索引對齊
-    return tuple(_lazy_pinyin(ch, **kwargs)[0] for ch in s)
-
-
 def _compile_hotword_index(words):
     key = tuple(words)
     if _HOTWORD_INDEX_CACHE["key"] == key and _HOTWORD_INDEX_CACHE["value"] is not None:
         return _HOTWORD_INDEX_CACHE["value"]
 
-    # 最長詞優先，避免短詞先切斷長詞
+    # 先解析別名語法（正字=錯字1,錯字2），同時把正字本身納入自動拼音/英文比對
+    alias_pairs = []  # [(alias, target)]
+    seen_alias = set()
     normalized = []
     seen = set()
     for raw in words:
-        w = _normalize_hotword(raw)
-        if not w or w in seen:
+        w, aliases = parse_hotword_entry(raw)
+        if not w:
             continue
-        seen.add(w)
-        normalized.append(w)
-    normalized.sort(key=len, reverse=True)
+        for a in aliases:
+            if a not in seen_alias:
+                seen_alias.add(a)
+                alias_pairs.append((a, w))
+        if w not in seen:
+            seen.add(w)
+            normalized.append(w)
 
-    zh_ge3 = {}  # (length, pinyin_normal_tuple) -> hotword
-    zh_eq2 = {}  # pinyin_tone3_tuple -> hotword
-    zh_lengths = set()
+    # 最長詞優先，避免短詞先切斷長詞
+    normalized.sort(key=len, reverse=True)
+    alias_pairs.sort(key=lambda kv: len(kv[0]), reverse=True)
+
+    alias_regex = None
+    alias_map = {}
+    if alias_pairs:
+        branches = []
+        for idx, (alias, target) in enumerate(alias_pairs):
+            gname = f"AL{idx}"
+            if alias.isascii():
+                pat = _build_ascii_hotword_regex(alias) or re.escape(alias)
+            else:
+                pat = re.escape(alias)
+            branches.append(f"(?P<{gname}>{pat})")
+            alias_map[gname] = target
+        alias_regex = re.compile("|".join(branches), re.IGNORECASE)
+
+    zh_by_len = {}  # length -> [(hotword, tuple_of_char_syllables)]
     regex_rules = []  # [(compiled_pattern, replacement)]
 
     for w in normalized:
@@ -675,16 +995,10 @@ def _compile_hotword_index(words):
         all_cjk = has_cjk and all(_is_cjk(ch) for ch in w)
         if all_cjk:
             n = len(w)
-            if n >= 3:
-                py = _pinyin_for_cjk(w, toned=False)
-                if py:
-                    zh_ge3.setdefault((n, py), w)
-                    zh_lengths.add(n)
-            elif n == 2:
-                py = _pinyin_for_cjk(w, toned=True)
-                if py:
-                    zh_eq2.setdefault(py, w)
-                    zh_lengths.add(2)
+            if n >= 2 and _lazy_pinyin is not None:
+                char_syls = _text_char_syllables(w)
+                if all(char_syls):
+                    zh_by_len.setdefault(n, []).append((w, char_syls))
         elif has_cjk:
             pat = _build_mixed_hotword_regex(w)
             if pat:
@@ -706,9 +1020,10 @@ def _compile_hotword_index(words):
         combined_regex = re.compile("|".join(branches), re.IGNORECASE)
 
     index = {
-        "zh_ge3": zh_ge3,
-        "zh_eq2": zh_eq2,
-        "zh_lengths": sorted(zh_lengths, reverse=True),
+        "alias_regex": alias_regex,
+        "alias_map": alias_map,
+        "zh_by_len": zh_by_len,
+        "zh_lengths": sorted(zh_by_len.keys(), reverse=True),
         "combined_regex": combined_regex,
         "group_map": group_map,
     }
@@ -717,11 +1032,22 @@ def _compile_hotword_index(words):
     return index
 
 
-def apply_offline_hotwords(text, words):
-    """離線模式熱詞後處理：僅套用使用者自訂熱詞清單。"""
+def apply_offline_hotwords(text, words, score=2.0):
+    """離線／串流熱詞後處理：僅套用使用者自訂熱詞清單，並依 score (1.0~3.0) 決定容錯強度。"""
     if not text or not words:
         return text
+    try:
+        eff_score = max(1.0, min(3.0, float(score)))
+    except (TypeError, ValueError):
+        eff_score = 2.0
+
     index = _compile_hotword_index(words)
+
+    # 0) 顯式別名替換（正字=錯字1,錯字2）：最長優先、任何強度皆立即生效
+    alias_regex = index["alias_regex"]
+    if alias_regex is not None:
+        alias_map = index["alias_map"]
+        text = alias_regex.sub(lambda m: alias_map[m.lastgroup], text)
 
     # 1) 英文 / 中英夾雜熱詞（單次最長優先掃描，不重疊覆寫）
     combined_regex = index["combined_regex"]
@@ -729,44 +1055,54 @@ def apply_offline_hotwords(text, words):
         group_map = index["group_map"]
         text = combined_regex.sub(lambda m: group_map[m.lastgroup], text)
 
-    # 2) 純中文熱詞（按連續中文段落做最長優先滑動視窗比對）
+    # 2) 純中文熱詞（按連續中文段落做最長優先滑動視窗比對，含多音字、台灣模糊音與強度容錯）
     zh_lengths = index["zh_lengths"]
     if zh_lengths and _lazy_pinyin is not None:
-        zh_ge3 = index["zh_ge3"]
-        zh_eq2 = index["zh_eq2"]
-        need_normal = any(L >= 3 for L in zh_lengths)
-        need_toned = 2 in zh_lengths
+        zh_by_len = index["zh_by_len"]
+        min_len = zh_lengths[-1]
 
         def _replace_cjk_run(match):
             run = match.group(0)
             m_len = len(run)
-            if m_len < zh_lengths[-1]:
+            if m_len < min_len:
                 return run
-            p_normal = _pinyin_for_cjk(run, toned=False) if need_normal else None
-            p_toned = _pinyin_for_cjk(run, toned=True) if need_toned else None
+            run_syls = _text_char_syllables(run)
             out = []
             i = 0
             while i < m_len:
-                matched = None
-                matched_len = 0
+                best_hw = None
+                best_len = 0
+                best_rank = None
                 for L in zh_lengths:
                     if i + L > m_len:
                         continue
-                    if L >= 3 and p_normal is not None:
-                        hit = zh_ge3.get((L, p_normal[i:i + L]))
-                        if hit is not None:
-                            matched = hit
-                            matched_len = L
+                    seg_str = run[i:i + L]
+                    seg_syls = run_syls[i:i + L]
+                    # 若原文已經完全等於熱詞，直接鎖定保留並跳過，防止短熱詞切壞長熱詞
+                    exact_hit = None
+                    for hw, _ in zh_by_len[L]:
+                        if seg_str == hw:
+                            exact_hit = hw
                             break
-                    elif L == 2 and p_toned is not None:
-                        hit = zh_eq2.get(p_toned[i:i + 2])
-                        if hit is not None:
-                            matched = hit
-                            matched_len = 2
-                            break
-                if matched is not None:
-                    out.append(matched)
-                    i += matched_len
+                    if exact_hit is not None:
+                        best_hw = exact_hit
+                        best_len = L
+                        best_rank = -1
+                        break
+
+                    if not all(seg_syls):
+                        continue
+                    for hw, hw_syls in zh_by_len[L]:
+                        rank = _match_cjk_hotword(seg_syls, hw_syls, eff_score)
+                        if rank is not None and (best_rank is None or rank < best_rank):
+                            best_hw = hw
+                            best_len = L
+                            best_rank = rank
+                    if best_hw is not None:
+                        break
+                if best_hw is not None:
+                    out.append(best_hw)
+                    i += best_len
                 else:
                     out.append(run[i])
                     i += 1
