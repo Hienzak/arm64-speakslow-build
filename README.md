@@ -10,7 +10,7 @@
 
 ![Arch](https://img.shields.io/badge/Windows-ARM64%20Native%20(0xAA64)-0078D6)
 ![Base](https://img.shields.io/badge/Upstream-SpeakSlow%20v1.0.41-green)
-![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.8-blue)
+![Version](https://img.shields.io/badge/ARM64%20Release-v1.0.41--arm64.9-blue)
 ![ASR](https://img.shields.io/badge/ASR-Paraformer%20%2B%20SenseVoice-orange)
 ![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey)
 
@@ -28,7 +28,7 @@
 
 ## 下載安裝檔
 
-直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.8`**：
+直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.9`**：
 
 | 版本 | 檔名 | 適用對象與說明 |
 | :--- | :--- | :--- |
@@ -51,7 +51,7 @@
 4. **獨立 ARM64 打包與 PE 檔頭驗證**：全程在 `windows-11-arm` 編譯，每次打包完都跑 `verify_arm64_pe.py` 掃過全部 `.exe / .dll / .pyd / .node`，確認 100% 都是 `ARM64 (0xAA64)` 才發佈。
 
 ### 實機使用後補上的功能與修正
-5. **離線模式熱詞與人名強化（`v1.0.41-arm64.4` → `arm64.8`）**：加入純 Python `pypinyin==0.56.0`，內建台灣模糊音（平捲舌、前後鼻音）、常見姓氏／人名異音、疊字名保護、`正字=錯字1,錯字2` 別名語法與英文大小寫修復；「熱詞強度（1.0～3.0）」拉桿正式控制離線三檔容錯（強烈檔支援 `ü↔i` 等同聲調高近音修正）並自動存檔。
+5. **整合「個人詞庫」與人名辨識流水線（`v1.0.41-arm64.4` → `arm64.9`）**：將原本拆成兩頁的「熱詞」與「字典」合併為單一**「個人詞庫」**（無損遷移舊資料、支援快速修改卡一鍵 `+ 記進詞庫`），移除前端 `zh-TW` 下會把一簡多繁人名（`郁→鬱`、`杰→傑`、`范→範`）改壞的二次 `opencc-js` 轉換，在 AI 潤飾後最後一關強制鎖定詞庫，並將麥克風 48kHz→16kHz 升級為 WebAudio / FIR 抗混疊重採樣。
 6. **新增中英雙語模型 `SenseVoiceSmall`（`v1.0.41-arm64.4`）**：設定頁「效能模式」新增 **`中英雙語（SenseVoice）`**（預設仍維持原本 `標準（Paraformer 純中文）`，可隨時切換對比）；走 SenseVoice 時自動跳過 `ct-transformer` 標點，模型缺檔會自動退回 Paraformer 並在背景補抓。
 7. **裝過完整版後，往後升級只裝輕量版（`v1.0.41-arm64.3`）**：NSIS 安裝腳本清空舊目錄前會自動把舊完整版的 `poc-sherpa` 模型備份到 `%APPDATA%\SpeakSlow\models\poc-sherpa`，以後更新下載 168 MB 輕量版即可。
 8. **修正右下角迷你浮窗無法放大（`v1.0.41-arm64.2`）**：右側「放大（⤢）」與「隱藏（×）」鈕常駐可見（滑鼠與 Surface 觸控都點得到），展開時自動夾回螢幕範圍，點系統匣左鍵也可直接展開主視窗。
@@ -65,6 +65,7 @@
 
 | 版本 | 重點更新 | 詳細說明 |
 | :--- | :--- | :--- |
+| **`v1.0.41-arm64.9`** | 修復前端二次 `opencc-js` 把一簡多繁人名（`郁→鬱`、`杰→傑`）洗壞的問題並鎖定 AI 潤飾後最後一關；麥克風 48kHz→16kHz 升級抗混疊重採樣；合併「熱詞」與「字典」為單一「個人詞庫」並支援快速修改卡一鍵學習 | [更新說明](docs/release-notes/v1.0.41-arm64.9.md) |
 | **`v1.0.41-arm64.8`** | 強化中文人名與離線熱詞：內建台灣模糊音與姓氏／人名異音、讓強度拉桿（1.0～3.0）正式控制離線三檔容錯（強烈檔支援 `ü↔i` 等高近音修正）並持久化存檔、新增 `正字=錯字` 別名語法與疊字人名保護、補齊串流熱詞轉換 | [更新說明](docs/release-notes/v1.0.41-arm64.8.md) |
 | **`v1.0.41-arm64.7`** | 根治 Windows 下載模型遇 GitHub 302 轉址導致 `tar: Failed to open` 的刪檔競態錯誤；修正 NSIS 因 `SetShellVarContext all` 把模型備份到 `C:\ProgramData` 的問題並加入自動救援與 `CopyFiles` 保底 | [更新說明](docs/release-notes/v1.0.41-arm64.7.md) |
 | **`v1.0.41-arm64.6`** | 徹底移除線上使用統計與排行榜登入功能（刪除上傳器、OAuth 登入流程、IPC 與設定頁卡片，保持純本機工具） | [更新說明](docs/release-notes/v1.0.41-arm64.6.md) |

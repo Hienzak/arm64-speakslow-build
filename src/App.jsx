@@ -3,6 +3,7 @@ import "./index.css";
 import { toast } from "sonner";
 import { parseSpellOut } from "./utils/spellOutParser.mjs";
 import { computeEditCardLayout } from "./utils/editCardLayout.mjs";
+import { extractSingleCorrection, normalizeSelectedVocabWord } from "./utils/correctionDiff.mjs";
 const Onboarding = React.lazy(() => import("./components/Onboarding.jsx"));
 const CheatSheet = React.lazy(() => import("./components/CheatSheet.jsx"));
 import { getLevelIndex, LEVELS } from "./utils/levels";
@@ -415,6 +416,9 @@ export default function App() {
   const confirmBeforePasteRef = useRef(false);
   const [editDraft, setEditDraft] = useState(null); // 非 null = 編輯卡開啟中
   const editDraftRef = useRef(null);
+  const editOriginalRef = useRef("");
+  const [editSelection, setEditSelection] = useState("");
+  const [editLearnedKey, setEditLearnedKey] = useState("");
   const editTextareaRef = useRef(null);
   // 這次編輯是不是「修正已經貼出去的那句」（熱鍵觸發）→ 確認時要先撤銷目標視窗的舊文字
   const [editReplacing, setEditReplacing] = useState(false);
@@ -792,6 +796,9 @@ export default function App() {
 
     // 貼上前先確認（快速修改模式）：講完先進大字編輯卡，Enter 才真的貼
     if (confirmBeforePasteRef.current) {
+      editOriginalRef.current = text;
+      setEditSelection("");
+      setEditLearnedKey("");
       editDraftRef.current = text;
       setEditDraft(text);
       editReplacingRef.current = false; // 還沒貼出去，確認時不需要撤銷
@@ -1203,6 +1210,9 @@ export default function App() {
               showNotification('info', t('panel.editNothingToFix'));
               break;
             }
+            editOriginalRef.current = last;
+            setEditSelection("");
+            setEditLearnedKey("");
             editDraftRef.current = last;
             setEditDraft(last);
             editReplacingRef.current = true;
@@ -1540,8 +1550,42 @@ export default function App() {
     try { window.electronAPI?.setEditMode?.(false); } catch (e) { /* ignore */ }
   };
 
-  // 快速修改模式：置中大字編輯卡（貼上前最後一眼，講錯的地方當場修）
+  // 快速修改模式：置中大字編輯卡（貼上前最後一眼，講錯的地方當場修，也能一鍵記進個人詞庫）
   if (editDraft !== null) {
+    const detectedDiff = extractSingleCorrection(editOriginalRef.current, editDraft);
+    const selectedVocabWord = !detectedDiff ? normalizeSelectedVocabWord(editSelection) : null;
+    const candidateKey = detectedDiff
+      ? `pair:${detectedDiff.from}=>${detectedDiff.to}`
+      : selectedVocabWord
+      ? `word:${selectedVocabWord}`
+      : "";
+    const alreadyLearned = Boolean(candidateKey) && editLearnedKey === candidateKey;
+
+    const handleQuickLearn = async () => {
+      if (!candidateKey || alreadyLearned) return;
+      try {
+        if (detectedDiff) {
+          await window.electronAPI?.upsertVocabularyEntry?.({
+            word: detectedDiff.to,
+            aliases: detectedDiff.from,
+            category: "改錯記憶",
+            enabled: true,
+            mergeAliases: true,
+          });
+        } else if (selectedVocabWord) {
+          await window.electronAPI?.upsertVocabularyEntry?.({
+            word: selectedVocabWord,
+            category: "改錯記憶",
+            enabled: true,
+            mergeAliases: true,
+          });
+        }
+        setEditLearnedKey(candidateKey);
+      } catch (_err) {
+        /* ignore */
+      }
+    };
+
     return (
       <div className="h-screen w-screen flex flex-col bg-white/95 dark:bg-gray-900/95 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700/70 overflow-hidden">
         <div className="flex items-center justify-between px-5 pt-4 pb-2" style={{ WebkitAppRegion: 'drag' }}>
@@ -1561,6 +1605,11 @@ export default function App() {
           autoFocus
           value={editDraft}
           onChange={(e) => { editDraftRef.current = e.target.value; setEditDraft(e.target.value); }}
+          onSelect={(e) => {
+            const ta = e.currentTarget;
+            const sel = ta.value.slice(ta.selectionStart ?? 0, ta.selectionEnd ?? 0);
+            setEditSelection(sel);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               // Ctrl+Enter：只貼上、不撤銷（撤銷不適用時的逃生口，例如已按 Enter 送出）
@@ -1578,11 +1627,35 @@ export default function App() {
             lineHeight: 1.5,
           }}
         />
-        <div className="flex items-center justify-between px-5 pb-4 pt-1">
-          <div className="text-xs text-gray-400 dark:text-gray-500">
-            {editReplacing ? t('panel.editHintsFix') : t('panel.editHints')}
+        <div className="flex items-center justify-between gap-2 px-5 pb-4 pt-1">
+          <div className="flex items-center gap-2 min-w-0">
+            {candidateKey ? (
+              <button
+                type="button"
+                onClick={handleQuickLearn}
+                disabled={alreadyLearned}
+                style={{ WebkitAppRegion: 'no-drag' }}
+                className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors truncate ${
+                  alreadyLearned
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    : 'bg-amber-100 hover:bg-amber-200 text-amber-800 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 dark:text-amber-300 cursor-pointer'
+                }`}
+              >
+                {detectedDiff
+                  ? alreadyLearned
+                    ? t('panel.learnedPairBadge', { from: detectedDiff.from, to: detectedDiff.to })
+                    : t('panel.learnPairBtn', { from: detectedDiff.from, to: detectedDiff.to })
+                  : alreadyLearned
+                  ? t('panel.learnedWordBadge', { word: selectedVocabWord })
+                  : t('panel.learnWordBtn', { word: selectedVocabWord })}
+              </button>
+            ) : (
+              <div className="text-xs text-gray-400 dark:text-gray-500 truncate">
+                {editReplacing ? t('panel.editHintsFix') : t('panel.editHints')}
+              </div>
+            )}
           </div>
-          <div className="flex gap-2" style={{ WebkitAppRegion: 'no-drag' }}>
+          <div className="flex gap-2 shrink-0" style={{ WebkitAppRegion: 'no-drag' }}>
             <button
               onClick={cancelEditDraft}
               className="px-4 py-2 text-sm rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"

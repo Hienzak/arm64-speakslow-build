@@ -1,12 +1,19 @@
 const Database = require("better-sqlite3");
 const path = require("path");
 const fs = require("fs");
+const {
+  parseVocabInput,
+  mergeLegacyIntoVocabulary,
+  formatSherpaHotwordLines,
+  compileVocabularyMatcher,
+} = require("./vocabularyEngine");
 
 class DatabaseManager {
   constructor(logger = null) {
     this.db = null;
     this.dbPath = null;
     this.logger = logger;
+    this._vocabMatcher = null;
   }
 
   initialize(dataDirectory) {
@@ -96,16 +103,299 @@ class DatabaseManager {
       CREATE INDEX IF NOT EXISTS idx_dictionary_enabled
       ON dictionary(enabled)
     `);
+
+    // 創建整合後的「個人詞庫（vocabulary）」表（合併舊版熱詞與字典）
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS vocabulary (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        word TEXT NOT NULL UNIQUE,
+        aliases TEXT DEFAULT '',
+        category TEXT DEFAULT '',
+        enabled INTEGER DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_vocabulary_enabled
+      ON vocabulary(enabled)
+    `);
   }
 
-  // ===== 字典功能 =====
+  _invalidateVocabCache() {
+    this._vocabMatcher = null;
+  }
+
+  // ===== 個人詞庫（整合熱詞 + 字典）=====
+
+  /**
+   * 啟動時執行一次：將舊版 SQLite dictionary 表與 userData/hotwords.txt (+ hotwords_config.json)
+   * 無損合併至 vocabulary 表，使用者升級不會遺失任何舊熱詞或舊字典規則。
+   */
+  migrateLegacyVocabulary(userDataDir = null) {
+    try {
+      if (this.getSetting("vocab_migrated_v1", false) === true) {
+        return { migrated: false };
+      }
+
+      const dictRows = this.db
+        .prepare("SELECT original, replacement, category, enabled FROM dictionary ORDER BY id ASC")
+        .all();
+
+      let hotwordLines = [];
+      if (userDataDir) {
+        const hwPath = path.join(userDataDir, "hotwords.txt");
+        if (fs.existsSync(hwPath)) {
+          try {
+            hotwordLines = fs.readFileSync(hwPath, "utf-8").split(/\r?\n/);
+          } catch (_e) { /* ignore */ }
+        }
+        const cfgPath = path.join(userDataDir, "hotwords_config.json");
+        if (fs.existsSync(cfgPath)) {
+          try {
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+            if (typeof cfg?.enabled === "boolean") {
+              this.setSetting("vocab_enabled", cfg.enabled);
+            }
+            if (Number.isFinite(Number(cfg?.score))) {
+              const sc = Math.max(1.0, Math.min(3.0, Number(cfg.score)));
+              this.setSetting("vocab_score", sc);
+            }
+          } catch (_e) { /* ignore */ }
+        }
+      }
+
+      const merged = mergeLegacyIntoVocabulary({
+        dictionaryRows: dictRows,
+        hotwordLines,
+      });
+
+      if (merged.length > 0) {
+        const tx = this.db.transaction((items) => {
+          for (const item of items) {
+            this.upsertVocabularyEntry({
+              word: item.word,
+              aliases: item.aliasesText,
+              category: item.category,
+              enabled: Boolean(item.enabled),
+              mergeAliases: true,
+            });
+          }
+        });
+        tx(merged);
+      }
+
+      this.setSetting("vocab_migrated_v1", true);
+      this._invalidateVocabCache();
+      this.logger?.info?.(`個人詞庫舊資料整合完成：共合併 ${merged.length} 筆詞彙`);
+      return { migrated: true, count: merged.length };
+    } catch (err) {
+      this.logger?.warn?.("個人詞庫舊資料整合失敗:", err?.message || err);
+      return { migrated: false, error: err?.message };
+    }
+  }
+
+  getVocabularyConfig() {
+    const enabled = this.getSetting("vocab_enabled", true) !== false;
+    const rawScore = Number(this.getSetting("vocab_score", 2.0));
+    const score = Number.isFinite(rawScore) ? Math.max(1.0, Math.min(3.0, rawScore)) : 2.0;
+    return { enabled, score };
+  }
+
+  setVocabularyConfig({ enabled, score } = {}) {
+    if (enabled !== undefined) {
+      this.setSetting("vocab_enabled", Boolean(enabled));
+    }
+    if (score !== undefined && Number.isFinite(Number(score))) {
+      const clamped = Math.max(1.0, Math.min(3.0, Number(score)));
+      this.setSetting("vocab_score", clamped);
+    }
+    this._invalidateVocabCache();
+    return this.getVocabularyConfig();
+  }
+
+  getVocabularyEntries(limit = 500, offset = 0) {
+    return this.db
+      .prepare("SELECT * FROM vocabulary ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+      .all(limit, offset);
+  }
+
+  searchVocabulary(query) {
+    const term = `%${query || ""}%`;
+    return this.db
+      .prepare(
+        `SELECT * FROM vocabulary
+         WHERE word LIKE ? OR aliases LIKE ? OR category LIKE ?
+         ORDER BY created_at DESC, id DESC`
+      )
+      .all(term, term, term);
+  }
+
+  getVocabularyCategories() {
+    return this.db
+      .prepare("SELECT DISTINCT category FROM vocabulary WHERE category != '' ORDER BY category")
+      .all()
+      .map((r) => r.category);
+  }
+
+  upsertVocabularyEntry({ word, aliases = "", category = "", enabled = true, mergeAliases = true } = {}) {
+    const parsed = parseVocabInput(word, aliases);
+    if (!parsed.word) {
+      throw new Error("詞彙不能為空");
+    }
+
+    const existing = this.db
+      .prepare("SELECT * FROM vocabulary WHERE word = ?")
+      .get(parsed.word);
+
+    if (existing) {
+      const combinedAliases = mergeAliases
+        ? parseVocabInput(parsed.word, [existing.aliases || "", parsed.aliasesText]).aliasesText
+        : parsed.aliasesText;
+      const nextCategory = (category || "").trim() || existing.category || "";
+      const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : existing.enabled;
+      this.db
+        .prepare("UPDATE vocabulary SET aliases = ?, category = ?, enabled = ? WHERE id = ?")
+        .run(combinedAliases, nextCategory, nextEnabled, existing.id);
+      this._invalidateVocabCache();
+      return { id: existing.id, updated: true, word: parsed.word, aliases: combinedAliases };
+    }
+
+    const res = this.db
+      .prepare("INSERT INTO vocabulary (word, aliases, category, enabled) VALUES (?, ?, ?, ?)")
+      .run(parsed.word, parsed.aliasesText, (category || "").trim(), enabled ? 1 : 0);
+    this._invalidateVocabCache();
+    return { id: res.lastInsertRowid, updated: false, word: parsed.word, aliases: parsed.aliasesText };
+  }
+
+  updateVocabularyEntry(id, data = {}) {
+    const existing = this.db.prepare("SELECT * FROM vocabulary WHERE id = ?").get(id);
+    if (!existing) return null;
+
+    const rawWord = data.word !== undefined ? data.word : existing.word;
+    const rawAliases = data.aliases !== undefined ? data.aliases : existing.aliases;
+    const parsed = parseVocabInput(rawWord, rawAliases);
+    if (!parsed.word) throw new Error("詞彙不能為空");
+
+    // 若改名後與另一筆既有目標詞同名，自動合併別名至該筆並刪除舊筆，避免 UNIQUE 衝突報錯
+    const conflict = this.db
+      .prepare("SELECT * FROM vocabulary WHERE word = ? AND id != ?")
+      .get(parsed.word, id);
+    if (conflict) {
+      const mergedAliases = parseVocabInput(parsed.word, [conflict.aliases || "", parsed.aliasesText]).aliasesText;
+      const nextCategory = (data.category !== undefined ? data.category : existing.category) || conflict.category || "";
+      const nextEnabled = data.enabled !== undefined ? (data.enabled ? 1 : 0) : conflict.enabled;
+      const tx = this.db.transaction(() => {
+        this.db
+          .prepare("UPDATE vocabulary SET aliases = ?, category = ?, enabled = ? WHERE id = ?")
+          .run(mergedAliases, nextCategory.trim(), nextEnabled, conflict.id);
+        this.db.prepare("DELETE FROM vocabulary WHERE id = ?").run(id);
+      });
+      tx();
+      this._invalidateVocabCache();
+      return { id: conflict.id, merged: true };
+    }
+
+    const nextCategory = data.category !== undefined ? (data.category || "").trim() : existing.category;
+    const nextEnabled = data.enabled !== undefined ? (data.enabled ? 1 : 0) : existing.enabled;
+    const res = this.db
+      .prepare("UPDATE vocabulary SET word = ?, aliases = ?, category = ?, enabled = ? WHERE id = ?")
+      .run(parsed.word, parsed.aliasesText, nextCategory, nextEnabled, id);
+    this._invalidateVocabCache();
+    return res;
+  }
+
+  toggleVocabularyEntry(id) {
+    const existing = this.db.prepare("SELECT enabled FROM vocabulary WHERE id = ?").get(id);
+    if (!existing) return null;
+    const res = this.db
+      .prepare("UPDATE vocabulary SET enabled = ? WHERE id = ?")
+      .run(existing.enabled ? 0 : 1, id);
+    this._invalidateVocabCache();
+    return res;
+  }
+
+  deleteVocabularyEntry(id) {
+    const res = this.db.prepare("DELETE FROM vocabulary WHERE id = ?").run(id);
+    this._invalidateVocabCache();
+    return res;
+  }
+
+  clearVocabulary() {
+    const res = this.db.prepare("DELETE FROM vocabulary").run();
+    this._invalidateVocabCache();
+    return res;
+  }
+
+  exportVocabulary() {
+    return this.db
+      .prepare("SELECT word, aliases, category, enabled FROM vocabulary ORDER BY created_at DESC, id DESC")
+      .all();
+  }
+
+  importVocabulary(entries, mode = "merge") {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return { imported: 0, skipped: 0, errors: [] };
+    }
+    let imported = 0;
+    let skipped = 0;
+    const errors = [];
+
+    const tx = this.db.transaction((list) => {
+      if (mode === "replace") {
+        this.db.prepare("DELETE FROM vocabulary").run();
+      }
+      for (const entry of list) {
+        try {
+          // 同時相容新格式 { word, aliases } 與舊版字典匯出格式 { original, replacement }
+          const rawWord = entry?.word ?? entry?.replacement ?? "";
+          const rawAliases = entry?.aliases ?? entry?.original ?? "";
+          const parsed = parseVocabInput(rawWord, rawAliases);
+          if (!parsed.word) {
+            errors.push(`缺少詞彙欄位: ${JSON.stringify(entry)}`);
+            skipped++;
+            continue;
+          }
+          this.upsertVocabularyEntry({
+            word: parsed.word,
+            aliases: parsed.aliasesText,
+            category: entry?.category || "",
+            enabled: entry?.enabled !== undefined ? Boolean(entry.enabled) : true,
+            mergeAliases: true,
+          });
+          imported++;
+        } catch (err) {
+          errors.push(`匯入失敗: ${err.message}`);
+          skipped++;
+        }
+      }
+    });
+    tx(entries);
+    this._invalidateVocabCache();
+    return { imported, skipped, errors };
+  }
+
+  buildSherpaHotwordLines() {
+    const cfg = this.getVocabularyConfig();
+    const rows = this.db.prepare("SELECT word, aliases, enabled FROM vocabulary").all();
+    return formatSherpaHotwordLines(rows, cfg.enabled);
+  }
+
+  // ===== 舊版字典相容介面（自動轉發至整合後的個人詞庫 vocabulary）=====
 
   addDictionaryEntry(original, replacement, category = '') {
-    const stmt = this.db.prepare(`
-      INSERT INTO dictionary (original, replacement, category)
-      VALUES (?, ?, ?)
-    `);
-    return stmt.run(original, replacement, category);
+    // 例如點字改錯傳入 addDictionaryEntry("疫情", "郁文", "改錯記憶") -> 自動併入個人詞庫「郁文」的別名
+    const targetWord = (replacement || "").trim();
+    const wrongWord = (original || "").trim();
+    if (!targetWord) {
+      throw new Error("替換詞彙不能為空");
+    }
+    return this.upsertVocabularyEntry({
+      word: targetWord,
+      aliases: wrongWord,
+      category,
+      enabled: true,
+      mergeAliases: true,
+    });
   }
 
   updateDictionaryEntry(id, data) {
@@ -178,17 +468,22 @@ class DatabaseManager {
 
   applyDictionary(text) {
     if (!text) return text;
+    const cfg = this.getVocabularyConfig();
+    if (!cfg.enabled) return text;
 
-    const entries = this.getEnabledDictionaryEntries();
-    let result = text;
-
-    for (const entry of entries) {
-      // 使用全域替換
-      const regex = new RegExp(this.escapeRegExp(entry.original), 'gi');
-      result = result.replace(regex, entry.replacement);
+    if (!this._vocabMatcher) {
+      const rows = this.db
+        .prepare("SELECT word, aliases, enabled FROM vocabulary WHERE enabled = 1")
+        .all();
+      // 保留尚未遷移情境的舊 dictionary 表後備
+      const legacyRows = this.db
+        .prepare("SELECT original, replacement, enabled FROM dictionary WHERE enabled = 1")
+        .all()
+        .filter((r) => r.original && r.replacement && r.original !== r.replacement)
+        .map((r) => ({ word: r.replacement, aliases: r.original, enabled: 1 }));
+      this._vocabMatcher = compileVocabularyMatcher([...rows, ...legacyRows]);
     }
-
-    return result;
+    return this._vocabMatcher(text);
   }
 
   escapeRegExp(string) {

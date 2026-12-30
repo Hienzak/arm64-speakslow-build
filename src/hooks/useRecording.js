@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { checkRecordingSanity } from "../utils/recordingSanity.mjs";
 import { classifyEmptyTranscription } from "../utils/micSignal.mjs";
+import { resampleWithAntiAliasSync, resampleTo16kHz, encodeWav16Bit } from "../utils/audioResample.mjs";
 import { convertText, useTranslation } from '../i18n';
 
 /**
@@ -50,22 +51,17 @@ export const useRecording = (modelStatus) => {
     }
   }, []);
 
-  // Float32 (sourceRate) → Int16 16kHz → base64
+  // Float32 (sourceRate) → 抗混疊低通降採樣 16kHz → Int16 → base64
   const chunksToPcm16Base64 = (chunks, sourceRate) => {
     const total = chunks.reduce((s, a) => s + a.length, 0);
     const merged = new Float32Array(total);
     let off = 0;
     for (const c of chunks) { merged.set(c, off); off += c.length; }
-    const ratio = sourceRate / 16000;
-    const outLen = Math.floor(merged.length / ratio);
+    const resampled = resampleWithAntiAliasSync(merged, sourceRate, 16000);
+    const outLen = resampled.length;
     const int16 = new Int16Array(outLen);
     for (let i = 0; i < outLen; i++) {
-      const idx = i * ratio;
-      const lo = Math.floor(idx);
-      const hi = Math.min(lo + 1, merged.length - 1);
-      const frac = idx - lo;
-      const s = merged[lo] * (1 - frac) + merged[hi] * frac;
-      int16[i] = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
+      int16[i] = Math.max(-32768, Math.min(32767, Math.round(resampled[i] * 32767)));
     }
     const bytes = new Uint8Array(int16.buffer);
     let bin = '';
@@ -460,8 +456,9 @@ export const useRecording = (modelStatus) => {
       // 清理資源
       cleanup();
 
-      // 直接轉換為 WAV（重採樣到 16kHz）
-      const wavBuffer = pcmToWav(mergedBuffer, sourceSampleRate, 16000);
+      // 高品質抗混疊重採樣到 16kHz（優先走 Chromium WebAudio OfflineAudioContext C++ Sinc 低通）再封裝 WAV
+      const resampled16k = await resampleTo16kHz(mergedBuffer, sourceSampleRate, 16000);
+      const wavBuffer = encodeWav16Bit(resampled16k, 16000);
       const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
 
       setAudioData(wavBlob);
@@ -521,23 +518,25 @@ export const useRecording = (modelStatus) => {
             return;
           }
 
-          // 依介面語言做簡繁轉換（zh-CN → 簡體，zh-TW → 繁體）
+          // 依介面語言做簡繁轉換：
+          // 注意：後端 sherpa_server.py 已經用台灣標準 s2tw 轉成繁體並套完拼音詞庫！
+          // 在 zh-TW 下絕對不能再跑前端 opencc-js (cn->tw)，否則會把一簡對多繁的人名
+          //（如「郁文」→「鬱文」、「周杰倫」→「周傑倫」、「范怡君」→「範怡君」）當成簡體字改壞！
           const targetLang = await window.electronAPI.getSetting('language', 'zh-TW');
           const shouldConvert = await window.electronAPI.getSetting('convert_transcription', true);
 
-          if (shouldConvert && (targetLang === 'zh-TW' || targetLang === 'zh-CN')) {
-            raw_text = convertText(raw_text, targetLang);
+          if (shouldConvert && targetLang === 'zh-CN') {
+            raw_text = convertText(raw_text, 'zh-CN');
           }
 
-          // 套用字典替換（校正專有名詞）
+          // 套用個人詞庫替換（含鎖定錯字替換與一簡多繁防誤轉保護）
           try {
             const dictResult = await window.electronAPI.applyDictionary(raw_text);
             if (dictResult && dictResult !== raw_text) {
               raw_text = dictResult;
             }
           } catch (dictErr) {
-            // 字典替換失敗不影響主流程
-            console.warn('字典替換失敗:', dictErr);
+            console.warn('個人詞庫替換失敗:', dictErr);
           }
 
           // 准备转录数据
@@ -576,9 +575,16 @@ export const useRecording = (modelStatus) => {
                   if (result && result.success) {
                     let processed_text = result.text;
 
-                    // AI 輸出也依介面語言做簡繁轉換
+                    // AI 輸出（外部小模型常吐簡體）依介面語言做簡繁轉換，
+                    // 但轉完後**必須在最後一關重新套用個人詞庫**，把被 AI 改偏或被 OpenCC 誤轉的字（如 鬱文→郁文）強制鎖回正確寫法！
                     if (shouldConvert && (targetLang === 'zh-TW' || targetLang === 'zh-CN')) {
                       processed_text = convertText(processed_text, targetLang);
+                    }
+                    if (targetLang !== 'zh-CN') {
+                      try {
+                        const guarded = await window.electronAPI.applyDictionary(processed_text);
+                        if (guarded) processed_text = guarded;
+                      } catch (_e) { /* ignore */ }
                     }
 
                     finalData.processed_text = processed_text;
@@ -660,66 +666,6 @@ export const useRecording = (modelStatus) => {
       processingRef.current.isProcessingAudio = false;
     }
   }, [emitNotice, t]);
-
-  // PCM 數據直接轉 WAV（帶重採樣）- 不需要 decodeAudioData
-  const pcmToWav = (pcmData, sourceSampleRate, targetSampleRate) => {
-    const sourceLength = pcmData.length;
-
-    // 計算重採樣後的長度
-    const resampleRatio = targetSampleRate / sourceSampleRate;
-    const targetLength = Math.round(sourceLength * resampleRatio);
-
-    // 線性插值重採樣
-    const resampledData = new Float32Array(targetLength);
-    for (let i = 0; i < targetLength; i++) {
-      const sourceIndex = i / resampleRatio;
-      const index0 = Math.floor(sourceIndex);
-      const index1 = Math.min(index0 + 1, sourceLength - 1);
-      const fraction = sourceIndex - index0;
-      resampledData[i] = pcmData[index0] * (1 - fraction) + pcmData[index1] * fraction;
-    }
-
-    const bytesPerSample = 2;
-    const numberOfChannels = 1;
-    const blockAlign = numberOfChannels * bytesPerSample;
-    const byteRate = targetSampleRate * blockAlign;
-    const dataSize = targetLength * blockAlign;
-    const bufferSize = 44 + dataSize;
-
-    const buffer = new ArrayBuffer(bufferSize);
-    const view = new DataView(buffer);
-
-    // WAV 文件頭
-    const writeString = (offset, string) => {
-      for (let i = 0; i < string.length; i++) {
-        view.setUint8(offset + i, string.charCodeAt(i));
-      }
-    };
-
-    writeString(0, 'RIFF');
-    view.setUint32(4, bufferSize - 8, true);
-    writeString(8, 'WAVE');
-    writeString(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, numberOfChannels, true);
-    view.setUint32(24, targetSampleRate, true);
-    view.setUint32(28, byteRate, true);
-    view.setUint16(32, blockAlign, true);
-    view.setUint16(34, bytesPerSample * 8, true);
-    writeString(36, 'data');
-    view.setUint32(40, dataSize, true);
-
-    // 音頻數據
-    let offset = 44;
-    for (let i = 0; i < targetLength; i++) {
-      const sample = Math.max(-1, Math.min(1, resampledData[i]));
-      view.setInt16(offset, sample * 0x7FFF, true);
-      offset += 2;
-    }
-
-    return buffer;
-  };
 
   // 取消录音
   const cancelRecording = useCallback(() => {

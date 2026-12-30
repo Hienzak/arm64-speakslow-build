@@ -311,12 +311,17 @@ export const useStreamingRecording = () => {
         if (endResult.success && endResult.final_text) {
           let finalText = endResult.final_text;
 
-          // 依介面語言做簡繁轉換（zh-CN → 簡體，zh-TW → 繁體）
+          // 後端 stream_end 已輸出台灣繁體並套過詞庫；zh-TW 下不再二次跑 opencc-js 以免把「郁文」轉壞成「鬱文」
           const targetLang = await window.electronAPI.getSetting('language', 'zh-TW');
           const shouldConvert = await window.electronAPI.getSetting('convert_transcription', true);
 
-          if (shouldConvert && (targetLang === 'zh-TW' || targetLang === 'zh-CN')) {
-            finalText = convertText(finalText, targetLang);
+          if (shouldConvert && targetLang === 'zh-CN') {
+            finalText = convertText(finalText, 'zh-CN');
+          } else {
+            try {
+              const guarded = await window.electronAPI.applyDictionary(finalText);
+              if (guarded) finalText = guarded;
+            } catch (_e) { /* ignore */ }
           }
 
           setFullText(finalText);

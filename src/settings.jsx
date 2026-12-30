@@ -6,8 +6,7 @@ import { Settings, Save, Eye, EyeOff, X, Loader2, TestTube, CheckCircle, XCircle
 import { usePermissions } from "./hooks/usePermissions";
 import PermissionCard from "./components/ui/permission-card";
 import HotkeySettings from "./components/HotkeySettings";
-import HotwordsManager from "./components/HotwordsManager";
-import DictionaryManager from "./components/DictionaryManager";
+import VocabularyManager from "./components/VocabularyManager";
 import EmojiManager from "./components/EmojiManager";
 import HistoryView from "./components/HistoryView";
 import { useTranslation, LanguageProvider } from "./i18n";
@@ -18,8 +17,7 @@ const SETTINGS_TABS = [
   { id: 'history', labelKey: 'settings.tabs.history', icon: History },
   { id: 'ai', labelKey: 'settings.tabs.ai', icon: Sparkles },
   { id: 'hotkeys', labelKey: 'settings.tabs.hotkeys', icon: Keyboard },
-  { id: 'hotwords', labelKey: 'settings.tabs.hotwords', icon: Tag },
-  { id: 'dictionary', labelKey: 'settings.tabs.dictionary', icon: BookText },
+  { id: 'vocabulary', labelKey: 'settings.tabs.vocabulary', icon: BookText },
   { id: 'emoji', labelKey: 'settings.tabs.emoji', icon: Smile },
   { id: 'permissions', labelKey: 'settings.tabs.permissions', icon: Shield },
   { id: 'about', labelKey: 'settings.tabs.about', icon: Info },
@@ -1601,19 +1599,10 @@ const SettingsPage = () => {
 
             )}
 
-            {activeTab === 'hotwords' && (
+            {(activeTab === 'vocabulary' || activeTab === 'hotwords' || activeTab === 'dictionary') && (
           <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-6">
             <div className="p-6">
-              <HotwordsManager t={t} />
-            </div>
-          </div>
-
-            )}
-
-            {activeTab === 'dictionary' && (
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-6">
-            <div className="p-6">
-              <DictionaryManager t={t} />
+              <VocabularyManager t={t} />
             </div>
           </div>
 

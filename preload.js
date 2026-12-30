@@ -163,7 +163,25 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getCustomEmojis: () => ipcRenderer.invoke("get-custom-emojis"),
   setCustomEmojis: (emojis) => ipcRenderer.invoke("set-custom-emojis", emojis),
 
-  // 字典功能
+  // 個人詞庫（整合熱詞 + 字典）
+  getVocabularyState: (query) =>
+    ipcRenderer.invoke("get-vocabulary-state", query),
+  setVocabularyConfig: (config) =>
+    ipcRenderer.invoke("set-vocabulary-config", config),
+  upsertVocabularyEntry: (payload) =>
+    ipcRenderer.invoke("upsert-vocabulary-entry", payload),
+  updateVocabularyEntry: (id, data) =>
+    ipcRenderer.invoke("update-vocabulary-entry", id, data),
+  toggleVocabularyEntry: (id) =>
+    ipcRenderer.invoke("toggle-vocabulary-entry", id),
+  deleteVocabularyEntry: (id) =>
+    ipcRenderer.invoke("delete-vocabulary-entry", id),
+  exportVocabulary: () =>
+    ipcRenderer.invoke("export-vocabulary"),
+  importVocabulary: (mode) =>
+    ipcRenderer.invoke("import-vocabulary", mode),
+
+  // 字典相容 API（自動轉發至個人詞庫）
   getDictionaryEntries: (limit, offset) =>
     ipcRenderer.invoke("get-dictionary-entries", limit, offset),
   addDictionaryEntry: (original, replacement, category) =>

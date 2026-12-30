@@ -251,45 +251,68 @@ module.exports = function register(ctx) {
       if (!result || !result.success) {
         return { success: false, error: result?.error || "辨識失敗" };
       }
-      ctx.databaseManager.updateTranscriptionText(id, result.text, null);
-      return { success: true, text: result.text };
+      const finalText = ctx.databaseManager?.applyDictionary
+        ? ctx.databaseManager.applyDictionary(result.text)
+        : result.text;
+      ctx.databaseManager.updateTranscriptionText(id, finalText, null);
+      return { success: true, text: finalText };
     } catch (e) {
       return { success: false, error: e.message };
     }
   });
 
-  // ===== 熱詞功能 =====
+  // ===== 熱詞相容 API（統一轉發至個人詞庫 vocabulary，並自動同步 sherpa_server）=====
+  const { syncVocabularyToSherpa } = require("./dictionary");
+
   ipcMain.handle("get-hotwords", async () => {
     try {
-      return await ctx.sherpaManager.getHotwords();
+      const cfg = ctx.databaseManager.getVocabularyConfig();
+      const words = ctx.databaseManager.buildSherpaHotwordLines();
+      return { success: true, enabled: cfg.enabled, score: cfg.score, words };
     } catch (error) {
       ctx.logger.error("取得熱詞設定失敗:", error);
       return { success: false, error: error.message };
     }
   });
 
-  ipcMain.handle("set-hotwords", async (event, config) => {
+  ipcMain.handle("set-hotwords", async (_event, config = {}) => {
     try {
-      // config: { enabled: boolean, score: number, words: string[] }
-      return await ctx.sherpaManager.setHotwords(config);
+      ctx.databaseManager.setVocabularyConfig({
+        enabled: config.enabled,
+        score: config.score,
+      });
+      if (Array.isArray(config.words)) {
+        for (const w of config.words) {
+          if (typeof w === "string" && w.trim()) {
+            ctx.databaseManager.upsertVocabularyEntry({ word: w.trim(), mergeAliases: true });
+          }
+        }
+      }
+      return await syncVocabularyToSherpa(ctx);
     } catch (error) {
       ctx.logger.error("設定熱詞失敗:", error);
       return { success: false, error: error.message };
     }
   });
 
-  ipcMain.handle("add-hotword", async (event, word) => {
+  ipcMain.handle("add-hotword", async (_event, word) => {
     try {
-      return await ctx.sherpaManager.addHotword(word);
+      ctx.databaseManager.upsertVocabularyEntry({ word, mergeAliases: true });
+      return await syncVocabularyToSherpa(ctx);
     } catch (error) {
       ctx.logger.error("新增熱詞失敗:", error);
       return { success: false, error: error.message };
     }
   });
 
-  ipcMain.handle("remove-hotword", async (event, word) => {
+  ipcMain.handle("remove-hotword", async (_event, word) => {
     try {
-      return await ctx.sherpaManager.removeHotword(word);
+      const entries = ctx.databaseManager.getVocabularyEntries(1000, 0);
+      const target = entries.find((e) => e.word === (word || "").trim().split(/[=＝]/)[0].trim());
+      if (target) {
+        ctx.databaseManager.deleteVocabularyEntry(target.id);
+      }
+      return await syncVocabularyToSherpa(ctx);
     } catch (error) {
       ctx.logger.error("刪除熱詞失敗:", error);
       return { success: false, error: error.message };
