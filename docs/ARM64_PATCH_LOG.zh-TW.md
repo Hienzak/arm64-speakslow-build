@@ -2,7 +2,7 @@
 
 > 語言：**繁體中文** ｜ [English](ARM64_PATCH_LOG.md)
 
-基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行，總共改了下面 14 個地方：
+基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行（含後續實機修正與個人詞庫整合，目前到 `v1.0.41-arm64.9`），總共改了下面 16 個項目：
 
 | 編號 | 改動檔案 | 為什麼要改 | 實際做了什麼 |
 | :--- | :--- | :--- | :--- |
@@ -21,5 +21,4 @@
 | P13 | `main.js`<br>`preload.js`<br>`src/helpers/ipcHandlers.js`<br>`src/helpers/ipc/window.js`<br>`src/settings.jsx`<br>`src/i18n/*.js`<br>刪除 `statsReporter.js`、`loginFlow.js`、`stats-payload.test.js` | 不需要線上排行榜與帳號登入功能，想維持純本機工具 | 徹底移除線上排行榜登入流程、定時統計上傳器、相關 IPC 與設定頁區塊（零外連統計程式碼殘留；本機歷史紀錄照常運作） |
 | P14 | `src/helpers/sherpaManager.js`<br>`build/installer.nsh`<br>`test/download-redirect.test.js` | Windows 線上抓模型遇 GitHub 302 轉址會因非同步 `unlink` 把剛載完的 `.tar.bz2` 刪掉導致 `tar: Failed to open`；NSIS 在 `SetShellVarContext all` 下 `$APPDATA` 會變成 `C:\ProgramData`，導致備份的模型 SpeakSlow 讀不到 | `downloadFile` 改成收到 HTTP 200 才建檔、等檔案完全關閉並檢查完整度，徹底消滅 Windows 刪檔競態；`installer.nsh` 改用 `ReadEnvStr` + `${INSTALL_REGISTRY_KEY}\InstallLocation` 尋址，新增 `ProgramData` 救援路徑與 NSIS `CopyFiles` 保底；加上回歸測試 |
 | P15 | `text_processing.py`<br>`sherpa_server.py`<br>`src/helpers/sherpaManager.js`<br>`src/components/HotwordsManager.jsx`<br>`src/i18n/{zh-TW,zh-CN,en}.js`<br>`test/test_offline_hotwords.py` | 離線熱詞在人名場景命中率差：不支援台灣模糊音（平捲舌／前後鼻音）與兩岸異音（如 `柏 bo/bai`）、2 字名鎖死精準聲調、強度拉桿在離線沒生效也不會存檔、疊字名會被去口吃砍成 2 字、串流熱詞缺繁轉簡加空格 | 重寫熱詞比對引擎支援台灣模糊音與常見姓氏／人名補音，將強度拉桿（1.0～3.0）正式接上離線三檔容錯（強烈檔支援 `ü↔i` 等高近音對與 3 字名 1 字容錯）並存檔至 `hotwords_config.json`（預設 2.0）；新增 `正字=錯字1,錯字2` 別名語法；保護熱詞疊字名；補齊串流格式轉換與後處理；更新 UI 即時分級說明與 3 語系文案 |
-
 | P16 | `src/utils/audioResample.mjs`<br>`src/utils/correctionDiff.mjs`<br>`src/hooks/{useRecording,useStreamingRecording}.js`<br>`src/helpers/{vocabularyEngine,database}.js`<br>`src/helpers/ipc/{dictionary,transcription}.js`<br>`src/components/VocabularyManager.jsx`<br>`src/{settings,App}.jsx`<br>`preload.js` | 前端 `zh-TW` 二次跑 `opencc-js` 把後端已修好的一簡多繁人名（如 `郁/余/范/杰/云/采`）改壞成 `鬱/餘/範/傑/雲/採`；麥克風 48kHz→16kHz 線性跳點無抗混疊濾波；「熱詞」與「字典」分家導致改錯不同步 | 改用 WebAudio `OfflineAudioContext` + Hann-Sinc FIR 抗混疊降採樣；移除 `zh-TW` 多餘的二次 `opencc-js` 並在 AI 潤飾後最後一關強制套用詞庫（含自動保護一簡多繁字）；將「熱詞」與「字典」合併為單一「個人詞庫（`vocabulary`）」，無損遷移舊資料並即時同步語音後端；快速修改卡新增一鍵「`+ 記進詞庫`」按鈕 |
