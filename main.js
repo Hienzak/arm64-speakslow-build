@@ -5,7 +5,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 // 載入環境變數
 require("dotenv").config();
 
-const { app, globalShortcut, BrowserWindow, ipcMain, Menu } = require("electron");
+const { app, globalShortcut, BrowserWindow, ipcMain, Menu, desktopCapturer, session } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 
@@ -47,6 +47,7 @@ const TrayManager = require("./src/helpers/tray");
 const HotkeyManager = require("./src/helpers/hotkeyManager");
 const IPCHandlers = require("./src/helpers/ipcHandlers");
 const { TypelessManager } = require("./src/helpers/typelessManager");
+const LiveCaptionsManager = require("./src/helpers/liveCaptionsManager");
 
 // 设置生产环境PATH
 function setupProductionPath() {
@@ -345,12 +346,38 @@ try {
 // 初始化 windowManager，傳入 databaseManager 以支援設定讀取
 const windowManager = new WindowManager(databaseManager);
 const trayManager = new TrayManager();
+const liveCaptionsManager = new LiveCaptionsManager({
+  sherpaManager,
+  databaseManager,
+  windowManager,
+  logger,
+});
 
 // IPC处理器将在 app ready 后初始化
 let ipcHandlers = null;
 
 // 主应用启动函数
 async function startApp() {
+  // Windows 系統音訊 Loopback 後備支援（供開發環境未編譯原生 helper 時透過 getDisplayMedia 擷取系統音訊）
+  if (process.platform === "win32" && session?.defaultSession?.setDisplayMediaRequestHandler) {
+    try {
+      session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+        desktopCapturer
+          .getSources({ types: ["screen"] })
+          .then((sources) => {
+            if (sources && sources.length > 0) {
+              callback({ video: sources[0], audio: "loopback" });
+            } else {
+              callback(null);
+            }
+          })
+          .catch(() => callback(null));
+      });
+    } catch (e) {
+      logger.warn("設定 DisplayMedia Loopback 後備處理器失敗:", e.message);
+    }
+  }
+
   // 在 app ready 后初始化 IPC 处理器
   if (!ipcHandlers) {
     ipcHandlers = new IPCHandlers({
@@ -361,6 +388,7 @@ async function startApp() {
       windowManager,
       hotkeyManager,
       typelessManager,
+      liveCaptionsManager,
       logger,
     });
   }
@@ -566,6 +594,7 @@ app.on("before-quit", () => {
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
   typelessManager.cleanup();
+  liveCaptionsManager.stop().catch(() => {});
 });
 
 // 导出管理器供其他模块使用

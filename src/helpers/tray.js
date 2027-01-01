@@ -107,6 +107,12 @@ class TrayManager {
         }
       },
       {
+        label: "即時輔助字幕 (Ctrl+Alt+L)",
+        click: () => {
+          try { this.windowManager?.showLiveCaptionsWindow?.({ focus: false }); } catch (e) { /* ignore */ }
+        },
+      },
+      {
         label: "快捷鍵速查",
         click: () => {
           try { this.windowManager?.createCheatSheetWindow?.(); } catch (e) { /* ignore */ }

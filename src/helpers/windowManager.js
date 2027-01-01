@@ -9,6 +9,9 @@ class WindowManager {
     this.historyWindow = null;
     this.settingsWindow = null;
     this.typelessIndicatorWindow = null; // TypeLess 錄音指示器視窗
+    this.liveCaptionsWindow = null; // Win11 風格即時輔助字幕浮窗
+    this._liveCaptionsDock = "bottom"; // "bottom" | "top" | "free"
+    this._liveCaptionsExpanded = false;
     this.isQuitting = false; // 用於判斷是否真正退出
     this._miniRepaintTimer = null; // 迷你模式期間的低頻重繪心跳（防閒置鬼影）
     this.isMini = false; // 視窗目前是否為迷你尺寸（渲染端重載後用來重新同步）
@@ -841,6 +844,186 @@ class WindowManager {
     }
   }
 
+  // =====================================================
+  // Win11 風格即時輔助字幕浮動視窗（路線 B 主功能 + 路線 A 預覽）
+  // =====================================================
+  _computeLiveCaptionsBounds(dockMode = this._liveCaptionsDock, expanded = this._liveCaptionsExpanded) {
+    const { screen } = require("electron");
+    const curBounds =
+      this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()
+        ? this.liveCaptionsWindow.getBounds()
+        : null;
+    const display = curBounds ? screen.getDisplayMatching(curBounds) : screen.getPrimaryDisplay();
+    const wa = display.workArea;
+    const width = Math.min(860, Math.max(540, Math.round(wa.width * 0.66)));
+    const height = expanded ? 324 : 156;
+
+    if (dockMode === "top") {
+      return {
+        x: Math.round(wa.x + (wa.width - width) / 2),
+        y: wa.y + 14,
+        width,
+        height,
+      };
+    }
+    if (dockMode === "free" && curBounds) {
+      const clampedW = Math.min(Math.max(curBounds.width, 480), wa.width - 24);
+      const x = Math.min(Math.max(curBounds.x, wa.x + 8), wa.x + wa.width - clampedW - 8);
+      const y = Math.min(Math.max(curBounds.y, wa.y + 8), wa.y + wa.height - height - 8);
+      return { x, y, width: clampedW, height };
+    }
+    // 預設貼齊螢幕底部（類似 Windows 11 內建即時輔助字幕）
+    return {
+      x: Math.round(wa.x + (wa.width - width) / 2),
+      y: wa.y + wa.height - height - 28,
+      width,
+      height,
+    };
+  }
+
+  async createLiveCaptionsWindow() {
+    if (this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()) {
+      return this.liveCaptionsWindow;
+    }
+
+    try {
+      const savedDock = this.databaseManager?.getSetting?.("live_captions_dock", "bottom");
+      if (["bottom", "top", "free"].includes(savedDock)) {
+        this._liveCaptionsDock = savedDock;
+      }
+    } catch (_e) { /* ignore */ }
+
+    const bounds = this._computeLiveCaptionsBounds(this._liveCaptionsDock, this._liveCaptionsExpanded);
+
+    this.liveCaptionsWindow = new BrowserWindow({
+      ...bounds,
+      minWidth: 480,
+      minHeight: 132,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      resizable: true,
+      movable: true,
+      skipTaskbar: true,
+      show: false,
+      title: "即時輔助字幕 - 聲聲慢",
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        preload: path.join(__dirname, "..", "..", "preload.js"),
+      },
+    });
+
+    try {
+      this.liveCaptionsWindow.setAlwaysOnTop(true, "screen-saver");
+      this.liveCaptionsWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch (_e) { /* ignore */ }
+
+    this.liveCaptionsWindow.webContents.on("did-finish-load", () => {
+      try { this.liveCaptionsWindow.webContents.setZoomFactor(1); } catch (_e) { /* ignore */ }
+    });
+    this.liveCaptionsWindow.webContents.on("zoom-changed", (event) => {
+      try {
+        event.preventDefault();
+        this.liveCaptionsWindow.webContents.setZoomFactor(1);
+      } catch (_e) { /* ignore */ }
+    });
+
+    const isDev = process.env.NODE_ENV === "development";
+    if (isDev) {
+      await this.liveCaptionsWindow.loadURL("http://localhost:5173?page=live-captions");
+    } else {
+      await this.liveCaptionsWindow.loadFile(
+        path.join(__dirname, "..", "dist", "index.html"),
+        { query: { page: "live-captions" } }
+      );
+    }
+
+    this.liveCaptionsWindow.on("close", (event) => {
+      if (!this.isQuitting) {
+        event.preventDefault();
+        this.hideLiveCaptionsWindow();
+      }
+    });
+
+    this.liveCaptionsWindow.on("closed", () => {
+      this.liveCaptionsWindow = null;
+    });
+
+    return this.liveCaptionsWindow;
+  }
+
+  async showLiveCaptionsWindow(options = {}) {
+    const win = await this.createLiveCaptionsWindow();
+    if (!win || win.isDestroyed()) return null;
+    // 打開或重新喚出時自動解除滑鼠穿透鎖，避免使用者找不到地方點
+    try { win.setIgnoreMouseEvents(false); } catch (_e) { /* ignore */ }
+    try {
+      win.setAlwaysOnTop(false);
+      win.setAlwaysOnTop(true, "screen-saver");
+    } catch (_e) { /* ignore */ }
+    if (options.focus) {
+      win.show();
+      win.focus();
+    } else {
+      win.showInactive();
+    }
+    return win;
+  }
+
+  hideLiveCaptionsWindow() {
+    if (this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()) {
+      try { this.liveCaptionsWindow.setIgnoreMouseEvents(false); } catch (_e) { /* ignore */ }
+      this.liveCaptionsWindow.hide();
+    }
+  }
+
+  isLiveCaptionsVisible() {
+    return Boolean(
+      this.liveCaptionsWindow &&
+        !this.liveCaptionsWindow.isDestroyed() &&
+        this.liveCaptionsWindow.isVisible()
+    );
+  }
+
+  setLiveCaptionsDock(dockMode) {
+    const valid = ["bottom", "top", "free"].includes(dockMode) ? dockMode : "bottom";
+    this._liveCaptionsDock = valid;
+    try { this.databaseManager?.setSetting?.("live_captions_dock", valid); } catch (_e) { /* ignore */ }
+    if (this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()) {
+      const next = this._computeLiveCaptionsBounds(valid, this._liveCaptionsExpanded);
+      this.liveCaptionsWindow.setBounds(next);
+    }
+    return { success: true, dock: valid, expanded: this._liveCaptionsExpanded };
+  }
+
+  setLiveCaptionsExpanded(expanded) {
+    this._liveCaptionsExpanded = Boolean(expanded);
+    if (this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()) {
+      const next = this._computeLiveCaptionsBounds(this._liveCaptionsDock, this._liveCaptionsExpanded);
+      this.liveCaptionsWindow.setBounds(next);
+    }
+    return { success: true, dock: this._liveCaptionsDock, expanded: this._liveCaptionsExpanded };
+  }
+
+  setLiveCaptionsIgnoreMouse(ignore, forward = true) {
+    if (this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()) {
+      if (ignore) {
+        this.liveCaptionsWindow.setIgnoreMouseEvents(true, { forward: Boolean(forward) });
+      } else {
+        this.liveCaptionsWindow.setIgnoreMouseEvents(false);
+      }
+    }
+    return { success: true, ignore: Boolean(ignore) };
+  }
+
+  getLiveCaptionsLayout() {
+    return {
+      dock: this._liveCaptionsDock,
+      expanded: this._liveCaptionsExpanded,
+    };
+  }
+
   closeAllWindows() {
     if (this.mainWindow) {
       this.mainWindow.close();
@@ -856,6 +1039,9 @@ class WindowManager {
     }
     if (this.typelessIndicatorWindow) {
       this.typelessIndicatorWindow.close();
+    }
+    if (this.liveCaptionsWindow) {
+      this.liveCaptionsWindow.close();
     }
   }
 }

@@ -37,6 +37,7 @@ class HotkeyManager {
       // 沒人用，而且 T=Traditional、S=Simplified 好記。
       'clipboard-to-traditional': 'CommandOrControl+Alt+T',
       'clipboard-to-simplified': 'CommandOrControl+Alt+S',
+      'toggle-live-captions': 'CommandOrControl+Alt+L',
     };
 
     // 系統保留快捷鍵（不允許使用）
@@ -115,6 +116,7 @@ class HotkeyManager {
       'toggle-command-mode': '切換操作模式',
       'quick-edit-last': '修改上一句（快速修改）',
       'show-cheat-sheet': '快捷鍵速查表',
+      'toggle-live-captions': '開啟/關閉即時輔助字幕',
     };
     return names[actionId] || actionId;
   }

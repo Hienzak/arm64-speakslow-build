@@ -1,4 +1,4 @@
-name: Build Windows ARM64 (Native NSIS Installer)
+name: Build Windows ARM64 & x64 (Native NSIS Installers)
 
 on:
   workflow_dispatch:
@@ -95,7 +95,7 @@ jobs:
           ./.venv/Scripts/python.exe -m unittest discover -s test -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build Python backend (PyInstaller native ARM64)
+      - name: Build Python backend & native ARM64 WASAPI helper
         shell: pwsh
         run: |
           npm run build:backend
@@ -103,9 +103,14 @@ jobs:
           if (-not (Test-Path "build_pyi/dist/sherpa_server/_internal/pypinyin/pinyin_dict.json")) {
             throw "PyInstaller bundle missing _internal/pypinyin/pinyin_dict.json"
           }
-          Write-Host "PyInstaller pypinyin data verified OK"
+          if (-not (Test-Path "build_pyi/dist/sherpa_server/wasapi_loopback_helper.exe")) {
+            throw "Missing native ARM64 wasapi_loopback_helper.exe"
+          }
+          $appsJson = & "build_pyi/dist/sherpa_server/wasapi_loopback_helper.exe" --list-apps
+          Write-Host "WASAPI helper --list-apps smoke test:" $appsJson
+          if ($LASTEXITCODE -ne 0) { throw "wasapi_loopback_helper.exe --list-apps smoke test failed" }
 
-      - name: Mandatory PE verification (PyInstaller sherpa_server backend)
+      - name: Mandatory PE verification (PyInstaller sherpa_server + WASAPI helper)
         shell: pwsh
         run: ./.venv/Scripts/python.exe scripts/verify_arm64_pe.py build_pyi/dist/sherpa_server
 
@@ -149,8 +154,112 @@ jobs:
           path: dist/SpeakSlow-Setup-arm64*.exe
           if-no-files-found: error
 
+  build-windows-x64:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      npm_config_arch: "x64"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup x64 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: x64
+
+      - name: Setup x64 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Install Node dependencies (win32-x64 prebuilds, skip node-gyp)
+        shell: pwsh
+        run: |
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            npm ci --ignore-scripts
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "npm ci attempt $i failed, retrying in $($i * 20)s..."
+            Start-Sleep -Seconds ($i * 20)
+          }
+          if (-not $ok) { throw "npm ci failed after 3 attempts" }
+          if (Test-Path "node_modules\electron\install.js") {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -ne 0) { throw "electron install.js failed" }
+          }
+
+      - name: Run Node unit tests
+        shell: pwsh
+        run: npm test
+
+      - name: Setup x64 Python venv and backend dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.venv/Scripts/python.exe -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.venv/Scripts/python.exe -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./.venv/Scripts/python.exe -m unittest discover -s test -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Python backend & native x64 WASAPI helper
+        shell: pwsh
+        run: |
+          npm run build:backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "build_pyi/dist/sherpa_server/_internal/pypinyin/pinyin_dict.json")) {
+            throw "PyInstaller bundle missing _internal/pypinyin/pinyin_dict.json"
+          }
+          if (-not (Test-Path "build_pyi/dist/sherpa_server/wasapi_loopback_helper.exe")) {
+            throw "Missing native x64 wasapi_loopback_helper.exe"
+          }
+          $appsJson = & "build_pyi/dist/sherpa_server/wasapi_loopback_helper.exe" --list-apps
+          Write-Host "WASAPI helper --list-apps smoke test:" $appsJson
+          if ($LASTEXITCODE -ne 0) { throw "wasapi_loopback_helper.exe --list-apps smoke test failed" }
+
+      - name: Build Vite renderer
+        shell: pwsh
+        run: npm run build:renderer
+
+      - name: Build Lite x64 NSIS installer
+        if: ${{ github.event_name == 'push' || inputs.variant == 'both' || inputs.variant == 'lite' }}
+        shell: pwsh
+        run: |
+          if (Test-Path "dist/win-unpacked") { Remove-Item "dist/win-unpacked" -Recurse -Force }
+          npx electron-builder --win --x64 --config electron-builder.win-x64-lite.json --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download sherpa-onnx models (for Full x64 installer)
+        if: ${{ github.event_name == 'push' || inputs.variant == 'both' || inputs.variant == 'full' }}
+        shell: pwsh
+        run: ./.venv/Scripts/python.exe download_all_models.py
+
+      - name: Build Full x64 NSIS installer
+        if: ${{ github.event_name == 'push' || inputs.variant == 'both' || inputs.variant == 'full' }}
+        shell: pwsh
+        run: |
+          if (Test-Path "dist/win-unpacked") { Remove-Item "dist/win-unpacked" -Recurse -Force }
+          npx electron-builder --win --x64 --config electron-builder.win-x64.json --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: List built x64 installers
+        shell: pwsh
+        run: Get-ChildItem dist\SpeakSlow-Setup-x64*.exe | Select-Object Name, @{n='SizeMB';e={[math]::Round($_.Length/1MB, 1)}} | Format-Table -AutoSize
+
+      - name: Upload x64 installers as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpeakSlow-windows-x64-setup
+          path: dist/SpeakSlow-Setup-x64*.exe
+          if-no-files-found: error
+
   publish-release:
-    needs: build-windows-arm64
+    needs: [build-windows-arm64, build-windows-x64]
     if: ${{ (github.event_name == 'push') || (inputs.create_release == true) }}
     runs-on: ubuntu-latest
     steps:
@@ -160,9 +269,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: SpeakSlow-windows-arm64-setup
-          path: dist-arm64
+          path: dist-release
 
-      - name: Publish ARM64 installers to GitHub Release
+      - name: Download verified x64 installers
+        uses: actions/download-artifact@v4
+        with:
+          name: SpeakSlow-windows-x64-setup
+          path: dist-release
+
+      - name: Publish ARM64 & x64 installers to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -178,21 +293,21 @@ jobs:
           if [ ! -f "$NOTES_FILE" ]; then
             NOTES_FILE="docs/RELEASE_NOTES.md"
           fi
-          echo "Publishing ARM64 assets to release tag: $TAG (repo: $REPO)"
+          echo "Publishing ARM64 & x64 assets to release tag: $TAG (repo: $REPO)"
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             TARGET_ARGS=(--target "$GITHUB_SHA")
             if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
               TARGET_ARGS=(--verify-tag)
             fi
             if [ -f "$NOTES_FILE" ]; then
-              gh release create "$TAG" --repo "$REPO" "${TARGET_ARGS[@]}" --title "SpeakSlow $TAG (Native Windows ARM64)" --notes-file "$NOTES_FILE" --latest
+              gh release create "$TAG" --repo "$REPO" "${TARGET_ARGS[@]}" --title "SpeakSlow $TAG (Native Windows ARM64 & x64)" --notes-file "$NOTES_FILE" --latest
             else
-              gh release create "$TAG" --repo "$REPO" "${TARGET_ARGS[@]}" --title "SpeakSlow $TAG (Native Windows ARM64)" --notes "Native Windows 11 ARM64 (0xAA64) build compiled on GitHub Actions windows-11-arm and verified with verify_arm64_pe.py." --latest
+              gh release create "$TAG" --repo "$REPO" "${TARGET_ARGS[@]}" --title "SpeakSlow $TAG (Native Windows ARM64 & x64)" --notes "Native Windows 11 ARM64 (0xAA64) & Windows x64 (0x8664) builds." --latest
             fi
           elif [ -f "$NOTES_FILE" ]; then
             gh release edit "$TAG" --repo "$REPO" --notes-file "$NOTES_FILE"
           fi
-          for f in dist-arm64/SpeakSlow-Setup-arm64*.exe; do
+          for f in dist-release/SpeakSlow-Setup-*.exe; do
             echo "Uploading $f ..."
             for i in 1 2 3; do
               if gh release upload "$TAG" "$f" --repo "$REPO" --clobber; then

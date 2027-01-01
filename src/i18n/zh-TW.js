@@ -175,9 +175,10 @@ export default {
       noMatch: '沒有符合的',
     },
 
-    // 串流辨識模式
-    streamingMode: '串流辨識模式',
-    streamingModeDesc: '⚠️ 實驗功能：CPU 模式下辨識較慢且準確度較低，建議使用傳統模式',
+    // 串流辨識模式（路線 A 實驗性核取方塊）
+    experimentalBadge: '實驗性',
+    streamingMode: '語音輸入時使用即時字幕條預覽（Two-Pass 邊講邊出字）',
+    streamingModeDesc: '勾選後，按語音輸入鍵說話會在即時字幕條邊講邊出草稿、停頓或放開時自動精修並貼上；取消勾選即回到預設離線模式。',
     streamingEnabled: '串流辨識模式已開啟',
     streamingDisabled: '串流辨識模式已關閉',
     streamingPreloading: '正在預載串流模型，請稍候...',
@@ -309,6 +310,10 @@ export default {
         toggleCommandMode: {
           name: '切換操作模式',
           description: '開／關語音指令模式（操作模式）'
+        },
+        toggleLiveCaptions: {
+          name: '開啟／關閉即時輔助字幕',
+          description: '一鍵叫出或收起 Win11 風格即時輔助字幕浮窗（可擷取指定軟體聲音、電腦系統音或麥克風）'
         }
       }
     },
@@ -449,6 +454,7 @@ export default {
         toTraditional: '剪貼簿轉繁體',
     toTraditionalDesc: '複製一段簡體字，按下去再貼上就是繁體（連「软件→軟體」這種用語一起換）',
     toSimplified: '剪貼簿轉簡體',
+    liveCaptions: '開啟／關閉即時輔助字幕',
     showWindow: '顯示主視窗',
     cheatSheet: '叫出這張表',
     voiceTitle: '操作模式可以講的話',
@@ -755,5 +761,53 @@ export default {
     success: '成功',
     warning: '警告',
     info: '提示'
+  },
+
+  // 即時輔助字幕浮窗（路線 B 主功能 + 路線 A 預覽）
+  liveCaptions: {
+    openTooltip: '即時輔助字幕 (Ctrl+Alt+L)',
+    settingsTitle: '即時輔助字幕（電腦聲音／指定軟體／會議字幕）',
+    settingsDesc: '像 Windows 11 內建即時字幕一樣置頂顯示，可單獨指定擷取某個軟體（如 Chrome、Zoom、Teams）或全系統聲音，並支援匯出 SRT 字幕檔。',
+    openBtn: '開啟即時字幕',
+    start: '開始字幕',
+    pause: '暫停',
+    resume: '繼續',
+    stop: '停止',
+    sourceSystem: '全系統聲音',
+    sourceApp: '指定軟體',
+    sourceMic: '麥克風',
+    sourceDual: '雙軌會議',
+    allSystemAudioOption: '電腦全部聲音（所有軟體）',
+    chooseAppOption: '選擇要抓音的軟體…',
+    playingBadge: '發聲中',
+    refreshApps: '重新掃描目前開啟的軟體',
+    selectAppPrompt: '請先從下拉選單選擇要擷取聲音的軟體',
+    startFailed: '啟動即時字幕失敗',
+    noLoopbackTrack: '未取得系統音訊軌',
+    audioAccessFailed: '無法存取音訊裝置',
+    dockTop: '貼頂',
+    dockBottom: '貼底',
+    dockFree: '自由',
+    fontSizeTooltip: '切換字幕字級（小／中／大）',
+    expandHistory: '展開逐字稿歷史',
+    collapseHistory: '收合為精簡字幕條',
+    lockClickThrough: '鎖定滑鼠穿透（看影片點擊不擋畫面）',
+    lockedHint: '滑鼠穿透已鎖定（移到右側按鈕或按 Ctrl+Alt+L 可解鎖）',
+    unlockBtn: '解鎖互動',
+    copyAll: '複製全部逐字稿',
+    exportTxt: '匯出 .txt 逐字稿',
+    exportSrt: '匯出 .srt 時間軸字幕',
+    clear: '清空目前字幕',
+    close: '關閉即時字幕',
+    downloadingDraftModel: '正在下載即時草稿模型：{progress}%',
+    draftModelOptionalHint: '目前為句末精修模式；下載串流草稿模型（約 70MB）即可邊講邊逐字跳出草稿。',
+    downloadDraftModelBtn: '下載草稿模型',
+    dictationPreviewBadge: '語音輸入預覽',
+    listening: '正在聆聽…',
+    pausedHint: '字幕已暫停，點「繼續」恢復聽取',
+    listeningWaitAudio: '正在聽取音訊，播放影片或說話後即會顯示字幕…',
+    idlePrompt: '選好音源（全系統／指定單一軟體／麥克風／雙軌會議）後，點擊左上角「開始字幕」',
+    computerLabel: '電腦',
+    meLabel: '我'
   }
 };

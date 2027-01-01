@@ -31,10 +31,10 @@ const STRINGS = {
 
 function setupAutoUpdater({ logger, databaseManager }) {
   if (process.platform !== "win32") return;
-  if (process.arch === "arm64") {
-    logger.info("[updater] Windows ARM64 原生版略過上游 x64 自動更新，避免被覆寫回 x64");
-    return;
-  }
+  logger.info(
+    `[updater] 獨立自訂版 (${process.arch}) 停用上游自動更新，避免即時字幕、個人詞庫與 ARM64/x64 自訂功能被上游覆寫`
+  );
+  return;
   if (!app.isPackaged) {
     logger.info("[updater] 開發模式，略過自動更新");
     return;

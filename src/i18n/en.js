@@ -175,9 +175,10 @@ export default {
       noMatch: 'No match',
     },
 
-    // Streaming recognition mode
-    streamingMode: 'Streaming Recognition Mode',
-    streamingModeDesc: '⚠️ Experimental: slower and less accurate in CPU mode; the standard mode is recommended',
+    // Streaming recognition mode (Route A experimental checkbox)
+    experimentalBadge: 'Experimental',
+    streamingMode: 'Live subtitle preview while dictating (Two-Pass)',
+    streamingModeDesc: 'When checked, pressing the dictation key shows live Pass-1 drafts in the subtitle bar and auto-refines & pastes on pause/release. Uncheck anytime to use standard offline dictation.',
     streamingEnabled: 'Streaming recognition mode enabled',
     streamingDisabled: 'Streaming recognition mode disabled',
     streamingPreloading: 'Preloading the streaming model, please wait...',
@@ -309,6 +310,10 @@ export default {
         toggleCommandMode: {
           name: 'Toggle command mode',
           description: 'Turn voice command mode on/off'
+        },
+        toggleLiveCaptions: {
+          name: 'Toggle Live Captions',
+          description: 'Show or hide the Win11-style floating Live Captions bar (captures a specific app, system audio, or microphone)'
         }
       }
     },
@@ -447,6 +452,7 @@ export default {
         toTraditional: 'Clipboard to Traditional',
     toTraditionalDesc: 'Copy Simplified text, press this, and what you paste is Traditional (vocabulary too, not just characters)',
     toSimplified: 'Clipboard to Simplified',
+    liveCaptions: 'Toggle Live Captions',
     showWindow: 'Show main window',
     swapClipboard: 'Toggle clipboard contents',
     swapClipboardDesc: 'Toggle between what you just said and what you had copied (pasting keeps the dictation by default; changeable in settings)',
@@ -755,5 +761,53 @@ export default {
     success: 'Success',
     warning: 'Warning',
     info: 'Info'
+  },
+
+  // Live Captions floating bar (Route B primary + Route A preview)
+  liveCaptions: {
+    openTooltip: 'Live Captions (Ctrl+Alt+L)',
+    settingsTitle: 'Live Captions (System Audio / Specific App / Meetings)',
+    settingsDesc: 'Win11-style always-on-top caption bar. Capture audio from a specific app (Chrome, Zoom, Teams), all system audio, or dual-track meetings, and export SRT subtitles.',
+    openBtn: 'Open Live Captions',
+    start: 'Start',
+    pause: 'Pause',
+    resume: 'Resume',
+    stop: 'Stop',
+    sourceSystem: 'System Audio',
+    sourceApp: 'Specific App',
+    sourceMic: 'Microphone',
+    sourceDual: 'Dual Meeting',
+    allSystemAudioOption: 'All System Audio (Every App)',
+    chooseAppOption: 'Select an app to capture…',
+    playingBadge: 'Playing',
+    refreshApps: 'Rescan running applications',
+    selectAppPrompt: 'Please choose an application to capture first',
+    startFailed: 'Failed to start Live Captions',
+    noLoopbackTrack: 'No system audio track returned',
+    audioAccessFailed: 'Failed to access audio device',
+    dockTop: 'Top',
+    dockBottom: 'Bottom',
+    dockFree: 'Free',
+    fontSizeTooltip: 'Cycle caption font size (S / M / L)',
+    expandHistory: 'Expand transcript history',
+    collapseHistory: 'Collapse to compact bar',
+    lockClickThrough: 'Lock click-through (clicks pass to windows underneath)',
+    lockedHint: 'Click-through locked (hover the button on the right or press Ctrl+Alt+L to unlock)',
+    unlockBtn: 'Unlock',
+    copyAll: 'Copy full transcript',
+    exportTxt: 'Export .txt transcript',
+    exportSrt: 'Export .srt subtitles',
+    clear: 'Clear captions',
+    close: 'Close Live Captions',
+    downloadingDraftModel: 'Downloading live draft model: {progress}%',
+    draftModelOptionalHint: 'Sentence-end refinement active. Download the ~70MB streaming draft model for word-by-word live drafts.',
+    downloadDraftModelBtn: 'Get Draft Model',
+    dictationPreviewBadge: 'Dictation Preview',
+    listening: 'Listening…',
+    pausedHint: 'Captions paused — click Resume to continue',
+    listeningWaitAudio: 'Listening for audio — play media or speak to see captions…',
+    idlePrompt: 'Pick an audio source (System / Specific App / Mic / Dual Meeting) and click Start',
+    computerLabel: 'System',
+    meLabel: 'Me'
   }
 };

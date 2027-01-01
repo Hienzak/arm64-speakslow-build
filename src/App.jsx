@@ -27,6 +27,9 @@ const SettingsPage = React.lazy(() => import('./settings.jsx').then(module => ({
 // 动态导入 TypeLess 指示器组件
 const TypelessIndicator = React.lazy(() => import('./components/TypelessIndicator'));
 
+// Win11 風格即時輔助字幕浮窗（路線 B + 路線 A 預覽）
+const LiveCaptionsWindow = React.lazy(() => import('./components/LiveCaptionsWindow'));
+
 // 逐字稿（上傳音檔轉文字）
 const TranscribeModal = React.lazy(() => import('./components/TranscribeModal'));
 
@@ -386,6 +389,15 @@ export default function App() {
     );
   }
 
+  // Win11 風格即時輔助字幕頁面
+  if (page === 'live-captions') {
+    return (
+      <React.Suspense fallback={<div className="w-full h-full" />}>
+        <LiveCaptionsWindow />
+      </React.Suspense>
+    );
+  }
+
   const [isHovered, setIsHovered] = useState(false);
   const [originalText, setOriginalText] = useState("");
   const [processedText, setProcessedText] = useState("");
@@ -730,12 +742,12 @@ export default function App() {
 
   // 重新開始錄音時，先清空上一次的結果（面板淨空）
   useEffect(() => {
-    if (isRecordingNormal) {
+    if (isRecordingNormal || isRecordingStreaming) {
       setOriginalText("");
       setProcessedText("");
       setShowTextArea(false);
     }
-  }, [isRecordingNormal]);
+  }, [isRecordingNormal, isRecordingStreaming]);
 
   // 開機時抓一次累計統計（角落顯示用）
   useEffect(() => {
@@ -1770,6 +1782,14 @@ export default function App() {
               <Copy className="w-3.5 h-3.5" />
             </button>
             <button
+              onClick={() => { try { window.electronAPI?.openLiveCaptions?.({ focus: false }); } catch (e) { /* ignore */ } }}
+              title={t('liveCaptions.openTooltip')}
+              style={{ WebkitAppRegion: 'no-drag' }}
+              className="shrink-0 px-1.5 py-1 rounded-lg text-gray-400 hover:text-sky-600 dark:hover:text-sky-300 hover:bg-gray-100 dark:hover:bg-gray-700/80 transition-colors"
+            >
+              <span className="inline-flex items-center justify-center px-1 py-0.5 rounded border border-current text-[9px] font-bold leading-none tracking-tight">CC</span>
+            </button>
+            <button
               onClick={() => { try { window.electronAPI?.openSettingsWindow?.(); } catch (e) { /* ignore */ } }}
               title={t('panel.settings')}
               style={{ WebkitAppRegion: 'no-drag' }}
@@ -1856,6 +1876,14 @@ export default function App() {
                 }`}
               >
                 ✨AI
+              </button>
+            </Tooltip>
+            <Tooltip content={t('liveCaptions.openTooltip')} position="bottom">
+              <button
+                onClick={() => window.electronAPI?.openLiveCaptions?.({ focus: false })}
+                className="p-1.5 hover:bg-white/70 dark:hover:bg-gray-700/70 rounded-lg transition-colors text-gray-600 dark:text-gray-400"
+              >
+                <span className="inline-flex items-center justify-center px-1 py-0.5 rounded border border-current text-[9.5px] font-bold leading-none tracking-tight">CC</span>
               </button>
             </Tooltip>
             <Tooltip content={t('transcribe.title')} position="bottom">

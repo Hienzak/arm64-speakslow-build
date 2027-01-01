@@ -1,10 +1,17 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useModelStatus } from './useModelStatus';
 import { convertText, useTranslation } from '../i18n';
+import {
+  resampleWithAntiAliasSync,
+  float32ToInt16Pcm,
+  int16PcmToBase64,
+} from '../utils/audioResample.mjs';
 
 /**
- * 串流錄音功能 Hook
- * 提供邊錄音邊辨識、即時顯示文字的功能
+ * Two-Pass 串流語音輸入 Hook（路線 A 實驗性功能：語音輸入時即時字幕預覽）
+ * - 第一階段：串流 Zipformer 邊講邊出草稿
+ * - 第二階段：停頓或放開按鍵時自動以 SenseVoiceSmall / Paraformer + 個人詞庫精修定稿
+ * - 全程使用選定麥克風與抗混疊 16kHz 降採樣，並同步投影到即時輔助字幕浮窗
  */
 export const useStreamingRecording = () => {
   const { t } = useTranslation();
@@ -13,37 +20,24 @@ export const useStreamingRecording = () => {
   const [isInitializing, setIsInitializing] = useState(false);
   const [error, setError] = useState(null);
 
-  // 即時辨識文字
+  // partialText = 目前尚未定稿的草稿句；fullText = 已完成 Pass-2 精修的累積定稿
   const [partialText, setPartialText] = useState('');
   const [fullText, setFullText] = useState('');
 
-  const mediaRecorderRef = useRef(null);
   const streamRef = useRef(null);
   const audioContextRef = useRef(null);
   const processorRef = useRef(null);
   const sourceRef = useRef(null);
+  const muteGainRef = useRef(null);
 
-  // 串流辨識狀態
   const streamingActiveRef = useRef(false);
-
-  // 音頻緩衝區（用於累積足夠的音頻數據）
+  const feedInFlightRef = useRef(false);
   const audioBufferRef = useRef([]);
   const sendIntervalRef = useRef(null);
-
-  // VAD 停頓偵測 - 平衡設定（穩定性優先）
-  const silenceStartRef = useRef(null);  // 靜音開始時間
-  const lastVoiceTimeRef = useRef(null); // 最後有聲音的時間
-  const segmentTextRef = useRef('');     // 當前段落累積的文字
-  const SILENCE_THRESHOLD = 0.01;        // 靜音門檻
-  const SILENCE_DURATION = 500;          // 靜音持續多久觸發分段（ms）
-
-  // 麥克風權限狀態快取
   const micPermissionRef = useRef('unknown');
 
-  // 使用模型狀態 Hook
   const modelStatus = useModelStatus();
 
-  // 預查詢麥克風權限狀態
   useEffect(() => {
     const checkMicPermission = async () => {
       if (navigator.permissions) {
@@ -53,49 +47,64 @@ export const useStreamingRecording = () => {
           result.onchange = () => {
             micPermissionRef.current = result.state;
           };
-        } catch (e) {
-          // 某些瀏覽器不支援 permissions API
-        }
+        } catch (_e) { /* ignore */ }
       }
     };
     checkMicPermission();
   }, []);
 
-  // 清理資源
+  const pushOverlayPreview = useCallback((payload) => {
+    try {
+      window.electronAPI?.pushDictationCaptionPreview?.(payload);
+    } catch (_e) { /* ignore */ }
+  }, []);
+
   const cleanup = useCallback(() => {
     if (sendIntervalRef.current) {
       clearInterval(sendIntervalRef.current);
       sendIntervalRef.current = null;
     }
-
     if (processorRef.current) {
-      processorRef.current.disconnect();
+      try { processorRef.current.disconnect(); } catch (_e) { /* ignore */ }
       processorRef.current = null;
     }
-
+    if (muteGainRef.current) {
+      try { muteGainRef.current.disconnect(); } catch (_e) { /* ignore */ }
+      muteGainRef.current = null;
+    }
     if (sourceRef.current) {
-      sourceRef.current.disconnect();
+      try { sourceRef.current.disconnect(); } catch (_e) { /* ignore */ }
       sourceRef.current = null;
     }
-
     if (audioContextRef.current) {
       audioContextRef.current.close().catch(() => {});
       audioContextRef.current = null;
     }
-
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-
     audioBufferRef.current = [];
     streamingActiveRef.current = false;
-    silenceStartRef.current = null;
-    lastVoiceTimeRef.current = null;
-    segmentTextRef.current = '';
+    feedInFlightRef.current = false;
   }, []);
 
-  // 開始串流錄音
+  const drainPendingChunks = useCallback(async (isFinal = false) => {
+    if (!window.electronAPI || audioBufferRef.current.length === 0) return null;
+    const chunks = audioBufferRef.current.splice(0, audioBufferRef.current.length);
+    const totalLength = chunks.reduce((sum, arr) => sum + arr.length, 0);
+    if (totalLength === 0) return null;
+
+    const merged = new Int16Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    const b64 = int16PcmToBase64(merged);
+    return await window.electronAPI.streamingFeed(b64, isFinal);
+  }, []);
+
   const startStreaming = useCallback(async () => {
     try {
       setError(null);
@@ -103,7 +112,6 @@ export const useStreamingRecording = () => {
       setFullText('');
       setIsInitializing(true);
 
-      // 檢查 Sherpa 是否就緒
       if (!modelStatus.isReady) {
         if (modelStatus.isLoading) {
           throw new Error(t('errors.asrStarting'));
@@ -112,93 +120,78 @@ export const useStreamingRecording = () => {
         }
       }
 
-      // 檢查瀏覽器支援
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error(t('errors.browserNoRecording'));
       }
 
-      // ⚡ 立即設定錄音狀態，讓 UI 馬上反應
-      // 如果麥克風權限已授權，可以安全地先顯示錄音中
       if (micPermissionRef.current === 'granted') {
         setIsRecording(true);
       }
 
-      // 請求麥克風權限（這是最慢的步驟）
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          sampleRate: 16000,
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
+      // 尊重使用者在設定頁選擇的指定麥克風（與標準錄音路徑一致）
+      let savedDeviceId = 'default';
+      let asrProfile = 'auto';
+      if (window.electronAPI?.getSetting) {
+        try {
+          savedDeviceId = (await window.electronAPI.getSetting('mic_device_id', 'default')) || 'default';
+          const prof = await window.electronAPI.getSetting('asr_profile', 'standard');
+          asrProfile = prof === 'sensevoice' ? 'sensevoice' : 'auto';
+        } catch (_e) { /* ignore */ }
+      }
 
-      // 如果之前沒有權限，現在有了，更新狀態
+      const audioConstraints = {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      if (savedDeviceId && savedDeviceId !== 'default') {
+        audioConstraints.deviceId = { ideal: savedDeviceId };
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       if (micPermissionRef.current !== 'granted') {
         micPermissionRef.current = 'granted';
         setIsRecording(true);
       }
-
       streamRef.current = stream;
 
-      // 創建 AudioContext
-      const audioContext = new (window.AudioContext || window.webkitAudioContext)({
-        sampleRate: 16000
-      });
+      // 使用硬體原生採樣率（如 48kHz）搭配 FIR 抗混疊降採樣至 16kHz，避免強制 16kHz 產生高頻混疊失真
+      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
       audioContextRef.current = audioContext;
+      const nativeRate = audioContext.sampleRate || 48000;
 
-      // 創建音源節點
       const source = audioContext.createMediaStreamSource(stream);
       sourceRef.current = source;
 
-      // 創建 ScriptProcessor 來獲取原始音頻數據
-      // 注意：ScriptProcessor 已被標記為 deprecated，但 AudioWorklet 較複雜
-      const bufferSize = 4096;  // 標準 buffer size，確保音頻穩定
-      const processor = audioContext.createScriptProcessor(bufferSize, 1, 1);
+      const processor = audioContext.createScriptProcessor(4096, 1, 1);
       processorRef.current = processor;
+
+      // 靜音節點：避免 ScriptProcessor 接 destination 時放出任何回授微聲
+      const muteGain = audioContext.createGain();
+      muteGain.gain.value = 0;
+      muteGainRef.current = muteGain;
 
       processor.onaudioprocess = (e) => {
         if (!streamingActiveRef.current) return;
-
         const inputData = e.inputBuffer.getChannelData(0);
-
-        // 計算 RMS 音量（用於 VAD 偵測）
-        let sum = 0;
-        for (let i = 0; i < inputData.length; i++) {
-          sum += inputData[i] * inputData[i];
+        const downsampled = resampleWithAntiAliasSync(inputData, nativeRate, 16000);
+        const pcm16 = float32ToInt16Pcm(downsampled);
+        if (pcm16.length > 0) {
+          audioBufferRef.current.push(pcm16);
         }
-        const rms = Math.sqrt(sum / inputData.length);
-
-        // 轉換為 16-bit PCM
-        const pcmData = new Int16Array(inputData.length);
-        for (let i = 0; i < inputData.length; i++) {
-          pcmData[i] = Math.max(-32768, Math.min(32767, inputData[i] * 32768));
-        }
-
-        // VAD 偵測：檢查是否有聲音
-        const now = Date.now();
-        if (rms > SILENCE_THRESHOLD) {
-          // 有聲音
-          lastVoiceTimeRef.current = now;
-          silenceStartRef.current = null;
-        } else {
-          // 靜音
-          if (lastVoiceTimeRef.current && !silenceStartRef.current) {
-            silenceStartRef.current = now;
-          }
-        }
-
-        // 累積到緩衝區
-        audioBufferRef.current.push(pcmData);
       };
 
       source.connect(processor);
-      processor.connect(audioContext.destination);
+      processor.connect(muteGain);
+      muteGain.connect(audioContext.destination);
 
-      // 開始串流辨識會話
       if (window.electronAPI) {
-        const startResult = await window.electronAPI.streamingStart();
+        const startResult = await window.electronAPI.streamingStart({
+          twoPass: true,
+          allowVadOnly: true,
+          refineProfile: asrProfile,
+        });
         if (!startResult.success) {
           throw new Error(startResult.error || t('errors.cannotStartStreamingSession'));
         }
@@ -206,77 +199,56 @@ export const useStreamingRecording = () => {
 
       streamingActiveRef.current = true;
       setIsInitializing(false);
+      pushOverlayPreview({
+        active: true,
+        committedText: '',
+        draftText: '',
+      });
 
-      // 定期發送音頻數據（平衡模式：每 250ms）
       sendIntervalRef.current = setInterval(async () => {
-        if (!streamingActiveRef.current || audioBufferRef.current.length === 0) return;
-
-        // 檢查是否偵測到停頓（靜音超過 SILENCE_DURATION）
-        const now = Date.now();
-        const isSilencePause = silenceStartRef.current &&
-                               (now - silenceStartRef.current) > SILENCE_DURATION &&
-                               lastVoiceTimeRef.current;
-
-        // 合併緩衝區中的所有數據
-        const totalLength = audioBufferRef.current.reduce((sum, arr) => sum + arr.length, 0);
-        const mergedBuffer = new Int16Array(totalLength);
-        let offset = 0;
-        for (const chunk of audioBufferRef.current) {
-          mergedBuffer.set(chunk, offset);
-          offset += chunk.length;
+        if (!streamingActiveRef.current || feedInFlightRef.current || audioBufferRef.current.length === 0) {
+          return;
         }
-        audioBufferRef.current = [];
-
-        // 發送到後端進行辨識
-        if (window.electronAPI && mergedBuffer.length > 0) {
-          try {
-            // 使用瀏覽器原生方式轉換為 base64
-            const uint8Array = new Uint8Array(mergedBuffer.buffer);
-            const base64 = btoa(String.fromCharCode(...uint8Array));
-
-            // 如果偵測到停頓，發送 is_final=true 來觸發分段
-            const result = await window.electronAPI.streamingFeed(
-              base64,
-              isSilencePause  // 停頓時標記為 final，觸發分段處理
-            );
-
-            if (result.success) {
-              // 更新即時文字
-              if (result.partial_text) {
-                setPartialText(result.partial_text);
-              }
-              if (result.full_text) {
-                // 如果是分段結束，累積文字
-                if (isSilencePause && result.full_text) {
-                  segmentTextRef.current += result.full_text;
-                  setFullText(segmentTextRef.current);
-
-                  // 重置 VAD 狀態，開始新段落
-                  silenceStartRef.current = null;
-                  lastVoiceTimeRef.current = null;
-
-                  // 重新開始串流會話
-                  await window.electronAPI.streamingStart();
-                } else {
-                  setFullText(segmentTextRef.current + result.full_text);
-                }
-              }
+        feedInFlightRef.current = true;
+        try {
+          const result = await drainPendingChunks(false);
+          if (result && result.success && streamingActiveRef.current) {
+            let committed = result.full_text || '';
+            let draft = result.draft_text ?? '';
+            if (committed && window.electronAPI?.applyDictionary) {
+              try {
+                committed = (await window.electronAPI.applyDictionary(committed)) || committed;
+              } catch (_e) { /* ignore */ }
             }
-          } catch (err) {
-            console.error('串流辨識錯誤:', err);
+            if (draft && window.electronAPI?.applyDictionary) {
+              try {
+                draft = (await window.electronAPI.applyDictionary(draft)) || draft;
+              } catch (_e) { /* ignore */ }
+            }
+            setFullText(committed);
+            setPartialText(draft);
+            pushOverlayPreview({
+              active: true,
+              committedText: committed,
+              draftText: draft,
+              rms: result.rms || 0,
+            });
           }
+        } catch (err) {
+          console.error('Two-Pass 串流辨識錯誤:', err);
+        } finally {
+          feedInFlightRef.current = false;
         }
-      }, 250);  // 平衡模式：250ms 間隔
-
+      }, 170);
     } catch (err) {
       setError(t('errors.cannotStartStreaming', { error: err.message }));
       setIsRecording(false);
       setIsInitializing(false);
+      pushOverlayPreview({ active: false, committedText: '', draftText: '' });
       cleanup();
     }
-  }, [modelStatus.isReady, modelStatus.isLoading, cleanup, t]);
+  }, [modelStatus.isReady, modelStatus.isLoading, cleanup, drainPendingChunks, pushOverlayPreview, t]);
 
-  // 停止串流錄音
   const stopStreaming = useCallback(async () => {
     if (!streamingActiveRef.current) return;
 
@@ -284,34 +256,23 @@ export const useStreamingRecording = () => {
     setIsProcessing(true);
 
     try {
-      // 發送最後一批數據
-      if (audioBufferRef.current.length > 0 && window.electronAPI) {
-        const totalLength = audioBufferRef.current.reduce((sum, arr) => sum + arr.length, 0);
-        const mergedBuffer = new Int16Array(totalLength);
-        let offset = 0;
-        for (const chunk of audioBufferRef.current) {
-          mergedBuffer.set(chunk, offset);
-          offset += chunk.length;
-        }
-        audioBufferRef.current = [];
-
-        // 標記為最後一個 chunk - 使用瀏覽器原生方式轉換為 base64
-        const uint8Array = new Uint8Array(mergedBuffer.buffer);
-        const base64 = btoa(String.fromCharCode(...uint8Array));
-        await window.electronAPI.streamingFeed(
-          base64,
-          true
-        );
+      // 等進行中的單次 feed 收尾
+      let waitLoops = 0;
+      while (feedInFlightRef.current && waitLoops < 20) {
+        await new Promise((r) => setTimeout(r, 25));
+        waitLoops += 1;
       }
 
-      // 結束串流會話並獲取最終結果
+      if (audioBufferRef.current.length > 0) {
+        await drainPendingChunks(true);
+      }
+
       if (window.electronAPI) {
         const endResult = await window.electronAPI.streamingEnd();
 
         if (endResult.success && endResult.final_text) {
           let finalText = endResult.final_text;
 
-          // 後端 stream_end 已輸出台灣繁體並套過詞庫；zh-TW 下不再二次跑 opencc-js 以免把「郁文」轉壞成「鬱文」
           const targetLang = await window.electronAPI.getSetting('language', 'zh-TW');
           const shouldConvert = await window.electronAPI.getSetting('convert_transcription', true);
 
@@ -325,50 +286,56 @@ export const useStreamingRecording = () => {
           }
 
           setFullText(finalText);
+          setPartialText('');
+          pushOverlayPreview({
+            active: false,
+            committedText: finalText,
+            draftText: '',
+            finalized: true,
+          });
 
-          // 觸發完成回調
           if (window.onTranscriptionComplete) {
             window.onTranscriptionComplete({
               success: true,
               text: finalText,
-              streaming: true
+              streaming: true,
             });
           }
 
-          // 保存轉錄記錄
-          const transcriptionData = {
+          await window.electronAPI.saveTranscription({
             raw_text: finalText,
             text: finalText,
             confidence: 0,
             language: targetLang,
-            duration: 0,
+            duration: endResult.duration || 0,
             file_size: 0,
-          };
-
-          await window.electronAPI.saveTranscription(transcriptionData);
+          });
+        } else {
+          pushOverlayPreview({ active: false, committedText: '', draftText: '' });
         }
       }
     } catch (err) {
       setError(t('errors.stopStreamingFailed', { error: err.message }));
+      pushOverlayPreview({ active: false, committedText: '', draftText: '' });
     } finally {
       cleanup();
       setIsRecording(false);
       setIsProcessing(false);
     }
-  }, [cleanup, t]);
+  }, [cleanup, drainPendingChunks, pushOverlayPreview, t]);
 
-  // 取消串流錄音
   const cancelStreaming = useCallback(() => {
     streamingActiveRef.current = false;
     cleanup();
+    try { window.electronAPI?.streamingEnd?.(); } catch (_e) { /* ignore */ }
+    pushOverlayPreview({ active: false, committedText: '', draftText: '' });
     setIsRecording(false);
     setIsProcessing(false);
     setPartialText('');
     setFullText('');
     setError(null);
-  }, [cleanup]);
+  }, [cleanup, pushOverlayPreview]);
 
-  // 組件卸載時清理
   useEffect(() => {
     return () => {
       cleanup();
@@ -384,6 +351,6 @@ export const useStreamingRecording = () => {
     fullText,
     startStreaming,
     stopStreaming,
-    cancelStreaming
+    cancelStreaming,
   };
 };

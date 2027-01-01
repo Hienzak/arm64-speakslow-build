@@ -1106,20 +1106,24 @@ class SherpaManager {
   _dispatchServerCommand(command) {
     return new Promise((resolve, reject) => {
       let responseReceived = false;
+      let stdoutBuffer = "";
 
       const onData = (data) => {
         if (responseReceived) return;
 
-        const lines = data
-          .toString()
-          .split("\n")
-          .filter((line) => line.trim());
+        stdoutBuffer += data.toString("utf8");
+        const parts = stdoutBuffer.split("\n");
+        stdoutBuffer = parts.pop() || "";
 
-        for (const line of lines) {
+        for (const rawLine of parts) {
+          const line = rawLine.trim();
+          if (!line) continue;
           try {
             const result = JSON.parse(line);
             responseReceived = true;
-            this.serverProcess.stdout.removeListener("data", onData);
+            if (this.serverProcess && this.serverProcess.stdout) {
+              this.serverProcess.stdout.removeListener("data", onData);
+            }
             resolve(result);
             return;
           } catch (parseError) {
@@ -1134,7 +1138,9 @@ class SherpaManager {
       setTimeout(() => {
         if (!responseReceived) {
           responseReceived = true;
-          this.serverProcess.stdout.removeListener("data", onData);
+          if (this.serverProcess && this.serverProcess.stdout) {
+            this.serverProcess.stdout.removeListener("data", onData);
+          }
           reject(new Error("服務器響應超時"));
         }
       }, 60000);
@@ -1465,15 +1471,15 @@ class SherpaManager {
   // =====================================================
 
   /**
-   * 初始化串流辨識會話
-   * @param {Object} options - 選項
-   * @param {number} options.sampleRate - 採樣率，預設 16000
-   * @returns {Promise<{success: boolean, sessionId: string}>}
+   * 初始化指定或新建的串流／Two-Pass 辨識會話（支援多會話並行，如雙軌會議模式）
    */
-  async streamingStart(options = {}) {
-    const modelStatus = await this.ensureStreamingModelAvailable();
-    if (!modelStatus.success) {
-      return modelStatus;
+  async streamingSessionStart(options = {}) {
+    const allowVadOnly = options.allowVadOnly !== false;
+    if (!allowVadOnly) {
+      const modelStatus = await this.ensureStreamingModelAvailable();
+      if (!modelStatus.success) {
+        return modelStatus;
+      }
     }
 
     if (!this.serverReady) {
@@ -1486,25 +1492,81 @@ class SherpaManager {
     }
 
     try {
-      const sessionId = crypto.randomUUID();
+      const sessionId = options.sessionId || crypto.randomUUID();
       const result = await this._sendServerCommand({
         action: "stream_init",
         session_id: sessionId,
         options: {
           sample_rate: options.sampleRate || 16000,
+          two_pass: options.twoPass !== false,
+          allow_vad_only: allowVadOnly,
+          refine_profile: options.refineProfile || "auto",
+          source_label: options.sourceLabel || "",
+          pause_sec: options.pauseSec ?? 0.52,
+          max_segment_sec: options.maxSegmentSec ?? 10.0,
         },
       });
-
-      if (result.success) {
-        this.activeStreamSession = sessionId;
-        this.logger.info && this.logger.info("串流會話已創建:", sessionId);
-      }
-
       return result;
     } catch (error) {
       this.logger.error && this.logger.error("創建串流會話失敗:", error);
       return { success: false, error: error.message };
     }
+  }
+
+  async streamingSessionFeed(sessionId, audioData, isFinal = false) {
+    if (!sessionId) {
+      return { success: false, error: "缺少串流會話 ID" };
+    }
+    if (!this.serverReady) {
+      return { success: false, error: "Sherpa 服務器未就緒" };
+    }
+    try {
+      return await this._sendServerCommand({
+        action: "stream_feed",
+        session_id: sessionId,
+        audio_data: audioData,
+        is_final: isFinal,
+      });
+    } catch (error) {
+      this.logger.error && this.logger.error("發送串流數據失敗:", error);
+      return { success: false, error: error.message };
+    }
+  }
+
+  async streamingSessionEnd(sessionId) {
+    if (!sessionId) {
+      return { success: false, error: "缺少串流會話 ID" };
+    }
+    if (!this.serverReady) {
+      return { success: false, error: "Sherpa 服務器未就緒" };
+    }
+    try {
+      return await this._sendServerCommand({
+        action: "stream_end",
+        session_id: sessionId,
+      });
+    } catch (error) {
+      this.logger.error && this.logger.error("結束串流會話失敗:", error);
+      return { success: false, error: error.message };
+    }
+  }
+
+  /**
+   * 初始化預設單一串流辨識會話（給語音輸入路線 A 使用）
+   * @param {Object} options - 選項
+   * @returns {Promise<{success: boolean, session_id: string}>}
+   */
+  async streamingStart(options = {}) {
+    const result = await this.streamingSessionStart({
+      ...options,
+      allowVadOnly: options.allowVadOnly !== undefined ? options.allowVadOnly : true,
+      twoPass: options.twoPass !== false,
+    });
+    if (result.success) {
+      this.activeStreamSession = result.session_id;
+      this.logger.info && this.logger.info("串流會話已創建:", result.session_id);
+    }
+    return result;
   }
 
   // ===== 邊錄邊算（precog）=====

@@ -96,6 +96,37 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return () => ipcRenderer.removeListener("sensevoice-model-download-progress", handler);
   },
 
+  // 即時輔助字幕（路線 B 主功能 + 路線 A 聽寫預覽）
+  openLiveCaptions: (options) => ipcRenderer.invoke("open-live-captions", options),
+  closeLiveCaptions: () => ipcRenderer.invoke("close-live-captions"),
+  toggleLiveCaptions: () => ipcRenderer.invoke("toggle-live-captions"),
+  setLiveCaptionsDock: (dockMode) => ipcRenderer.invoke("set-live-captions-dock", dockMode),
+  setLiveCaptionsExpanded: (expanded) => ipcRenderer.invoke("set-live-captions-expanded", expanded),
+  setLiveCaptionsIgnoreMouse: (ignore, forward) =>
+    ipcRenderer.invoke("set-live-captions-ignore-mouse", ignore, forward),
+  listLiveCaptionApps: () => ipcRenderer.invoke("live-captions-list-apps"),
+  getLiveCaptionsState: () => ipcRenderer.invoke("live-captions-get-state"),
+  startLiveCaptions: (options) => ipcRenderer.invoke("live-captions-start", options),
+  stopLiveCaptions: () => ipcRenderer.invoke("live-captions-stop"),
+  pauseLiveCaptions: (paused) => ipcRenderer.invoke("live-captions-pause", paused),
+  clearLiveCaptions: () => ipcRenderer.invoke("live-captions-clear"),
+  feedLiveCaptionsAudio: (channel, audioB64) =>
+    ipcRenderer.invoke("live-captions-feed-audio", channel, audioB64),
+  pushDictationCaptionPreview: (payload) =>
+    ipcRenderer.invoke("live-captions-dictation-preview", payload),
+  saveLiveCaptionsFile: (payload) =>
+    ipcRenderer.invoke("live-captions-save-file", payload),
+  onLiveCaptionsEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("live-captions-event", handler);
+    return () => ipcRenderer.removeListener("live-captions-event", handler);
+  },
+  onLiveCaptionsDictationPreview: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("live-captions-dictation-preview", handler);
+    return () => ipcRenderer.removeListener("live-captions-dictation-preview", handler);
+  },
+
   // 模型文件管理
   checkModelFiles: () => ipcRenderer.invoke("check-model-files"),
   getDownloadProgress: () => ipcRenderer.invoke("get-download-progress"),

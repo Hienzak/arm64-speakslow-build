@@ -603,6 +603,23 @@ module.exports = function register(ctx) {
         self.windowManager?.createCheatSheetWindow?.().catch(() => {});
       });
 
+      // 即時輔助字幕浮窗開關（Ctrl+Alt+L）
+      ctx.hotkeyManager.setActionCallback('toggle-live-captions', async (info) => {
+        self.logger.info(`快捷鍵觸發: toggle-live-captions (${info.accelerator})`);
+        try {
+          if (self.windowManager?.isLiveCaptionsVisible?.()) {
+            if (self.liveCaptionsManager?.running) {
+              await self.liveCaptionsManager.stop();
+            }
+            self.windowManager.hideLiveCaptionsWindow();
+          } else {
+            await self.windowManager?.showLiveCaptionsWindow?.({ focus: false });
+          }
+        } catch (err) {
+          self.logger.warn('切換即時輔助字幕失敗:', err.message);
+        }
+      });
+
       // 從資料庫讀取設定，並與預設值合併（確保新增的快捷鍵也會被註冊）
       const savedHotkeys = await ctx.databaseManager.getSetting('custom_hotkeys', null);
       const defaults = ctx.hotkeyManager.getDefaultHotkeys();

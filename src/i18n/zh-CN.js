@@ -175,9 +175,10 @@ export default {
       noMatch: '没有符合的',
     },
 
-    // 流式识别模式
-    streamingMode: '流式识别模式',
-    streamingModeDesc: '⚠️ 实验功能：CPU 模式下识别较慢且准确度较低，建议使用传统模式',
+    // 流式识别模式（路线 A 实验性复选框）
+    experimentalBadge: '实验性',
+    streamingMode: '语音输入时使用实时字幕条预览（Two-Pass 边说边出字）',
+    streamingModeDesc: '勾选后，按语音输入键说话会在实时字幕条边说边出草稿、停顿或松开时自动精修并粘贴；取消勾选即回到默认离线模式。',
     streamingEnabled: '流式识别模式已开启',
     streamingDisabled: '流式识别模式已关闭',
     streamingPreloading: '正在预加载流式模型，请稍候...',
@@ -309,6 +310,10 @@ export default {
         toggleCommandMode: {
           name: '切换操作模式',
           description: '开／关语音指令模式（操作模式）'
+        },
+        toggleLiveCaptions: {
+          name: '开启／关闭实时辅助字幕',
+          description: '一键呼出或收起 Win11 风格实时辅助字幕浮窗（可采集指定软件声音、电脑系统音或麦克风）'
         }
       }
     },
@@ -447,6 +452,7 @@ export default {
         toTraditional: '剪贴板转繁体',
     toTraditionalDesc: '复制一段简体字，按下去再贴上就是繁体（连「软件→軟體」这种用语一起换）',
     toSimplified: '剪贴板转简体',
+    liveCaptions: '开启／关闭实时辅助字幕',
     showWindow: '显示主窗口',
     swapClipboard: '切换剪贴板内容',
     swapClipboardDesc: '在「刚讲的话」和「原本复制的内容」之间来回切换（贴完预设留刚讲的话，可在设定改）',
@@ -755,5 +761,53 @@ export default {
     success: '成功',
     warning: '警告',
     info: '提示'
+  },
+
+  // 实时辅助字幕浮窗（路线 B 主功能 + 路线 A 预览）
+  liveCaptions: {
+    openTooltip: '实时辅助字幕 (Ctrl+Alt+L)',
+    settingsTitle: '实时辅助字幕（电脑声音／指定软件／会议字幕）',
+    settingsDesc: '像 Windows 11 内置实时字幕一样置顶显示，可单独指定采集某个软件（如 Chrome、Zoom、Teams）或全系统声音，并支持导出 SRT 字幕档。',
+    openBtn: '开启实时字幕',
+    start: '开始字幕',
+    pause: '暂停',
+    resume: '继续',
+    stop: '停止',
+    sourceSystem: '全系统声音',
+    sourceApp: '指定软件',
+    sourceMic: '麦克风',
+    sourceDual: '双轨会议',
+    allSystemAudioOption: '电脑全部声音（所有软件）',
+    chooseAppOption: '选择要采集的软件…',
+    playingBadge: '发声中',
+    refreshApps: '重新扫描当前开启的软件',
+    selectAppPrompt: '请先从下拉菜单选择要采集声音的软件',
+    startFailed: '启动实时字幕失败',
+    noLoopbackTrack: '未获取系统音频轨',
+    audioAccessFailed: '无法访问音频设备',
+    dockTop: '贴顶',
+    dockBottom: '贴底',
+    dockFree: '自由',
+    fontSizeTooltip: '切换字幕字号（小／中／大）',
+    expandHistory: '展开逐字稿历史',
+    collapseHistory: '收合为精简字幕条',
+    lockClickThrough: '锁定鼠标穿透（看视频点击不挡画面）',
+    lockedHint: '鼠标穿透已锁定（移到右侧按钮或按 Ctrl+Alt+L 可解锁）',
+    unlockBtn: '解锁交互',
+    copyAll: '复制全部逐字稿',
+    exportTxt: '导出 .txt 逐字稿',
+    exportSrt: '导出 .srt 时间轴字幕',
+    clear: '清空当前字幕',
+    close: '关闭实时字幕',
+    downloadingDraftModel: '正在下载实时草稿模型：{progress}%',
+    draftModelOptionalHint: '当前为句末精修模式；下载流式草稿模型（约 70MB）即可边说边逐字跳出草稿。',
+    downloadDraftModelBtn: '下载草稿模型',
+    dictationPreviewBadge: '语音输入预览',
+    listening: '正在聆听…',
+    pausedHint: '字幕已暂停，点「继续」恢复听取',
+    listeningWaitAudio: '正在听取音频，播放视频或说话后即会显示字幕…',
+    idlePrompt: '选好音源（全系统／指定单一软件／麦克风／双轨会议）后，点击左上角「开始字幕」',
+    computerLabel: '电脑',
+    meLabel: '我'
   }
 };

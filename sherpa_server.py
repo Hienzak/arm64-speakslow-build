@@ -1157,29 +1157,186 @@ class SherpaServer:
             logger.error(traceback.format_exc())
             return {"success": False, "error": error_msg, "type": "streaming_init_error"}
 
-    def stream_init(self, session_id, options=None):
-        """初始化串流會話"""
-        # 確保串流辨識器已初始化
-        if not self.streaming_initialized:
-            init_result = self.initialize_streaming()
-            if not init_result["success"]:
-                return init_result
+    @staticmethod
+    def _smart_append_text(existing, piece):
+        """拼接多段辨識文字：中文字直接相接，純英數單詞交界自動補空白。"""
+        if not piece:
+            return existing
+        if not existing:
+            return piece
+        if (
+            existing[-1].isascii()
+            and existing[-1].isalnum()
+            and piece[0].isascii()
+            and piece[0].isalnum()
+        ):
+            return f"{existing} {piece}"
+        return existing + piece
+
+    def _resolve_pass2_recognizer(self, refine_profile="auto"):
+        """取得 Two-Pass 第二階段精修用的離線辨識器。
+        預設 auto 優先使用 SenseVoiceSmall（中英日韓粵多語＋內建標點），未下載時自動退回 Paraformer。"""
+        profile = (refine_profile or "auto").strip().lower()
+        if profile in ("auto", "sensevoice"):
+            try:
+                rec = self._get_sensevoice_recognizer()
+                return rec, "sensevoice", True
+            except Exception as e:
+                if profile == "sensevoice":
+                    logger.debug(f"Two-Pass SenseVoice 未就緒，退回 Paraformer: {e}")
+        if profile == "fast":
+            try:
+                rec = self._get_fast_recognizer()
+                return rec, "paraformer-small", False
+            except Exception as e:
+                logger.debug(f"Two-Pass 快速模型未就緒，退回 Paraformer: {e}")
+        if self.recognizer is not None:
+            return self.recognizer, "paraformer", False
+        return None, "none", False
+
+    def _finalize_pass2_text(self, raw_text, has_builtin_punct=False):
+        """對 Two-Pass 第二階段的單句原始結果套用標點、繁體轉換與個人詞庫保護。"""
+        if not raw_text or not raw_text.strip():
+            return ""
+        user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
+        extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
+        cleaned = clean_transcript(raw_text.strip(), extra_valid_redup=extra_redups)
+        if not cleaned:
+            return ""
+        puncted = cleaned if has_builtin_punct else self._add_punctuation(cleaned)
+        line = to_traditional(
+            strip_short_trailing_period(
+                localize_english_punct(
+                    format_lists(
+                        apply_punct_rules(puncted)
+                    )
+                )
+            )
+        )
+        if user_hotwords:
+            line = apply_offline_hotwords(line, user_hotwords, score=self.hotwords_score)
+        line = apply_emoji(line)
+        return line.replace("\n", " ").strip()
+
+    def _refine_utterance_pass2(self, seg_samples, refine_profile="auto", fallback_draft=""):
+        """對剛結束的一句完整原始 PCM 執行第二階段高精準離線辨識（SenseVoiceSmall / Paraformer）。"""
+        if seg_samples is None or len(seg_samples) < int(16000 * 0.14):
+            return "", "too_short"
+
+        max_val = float(np.max(np.abs(seg_samples)))
+        if max_val < 0.0032:
+            return "", "silence"
+
+        # 測試注入鉤子（供單元測試在不載入 ONNX 權重時驗證 Two-Pass 切句與精修管線）
+        custom_fn = getattr(self, "_pass2_transcribe_fn", None)
+        if callable(custom_fn):
+            raw_out, engine_name, has_punct = custom_fn(seg_samples, refine_profile)
+            return self._finalize_pass2_text(raw_out, has_builtin_punct=has_punct), engine_name
+
+        if not self.initialized:
+            init_res = self.initialize()
+            if not init_res.get("success"):
+                return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
+
+        # 防幻聽閘門：僅在 precog 未使用共用 self.vad 時，確認該段確實含有人聲
+        precog_state = getattr(self, "precog", None)
+        precog_busy = bool(precog_state and precog_state.get("active"))
+        if self.vad is not None and not precog_busy:
+            vad_segs = self._vad_segment_list(seg_samples)
+            if not vad_segs:
+                logger.debug("[Two-Pass] Silero VAD 判定該段無語音，略過解碼防幻聽")
+                return "", "vad_filtered"
+
+        # 整句溫和音量正規化（只針對整句做一次，避免逐 chunk 放大造成爆音與狀態跳變）
+        work_samples = seg_samples
+        if 0.004 < max_val < 0.12:
+            gain = min(0.45 / max_val, 3.5)
+            work_samples = np.clip(seg_samples * gain, -1.0, 1.0).astype(np.float32)
+
+        rec, engine_name, has_builtin_punct = self._resolve_pass2_recognizer(refine_profile)
+        if rec is None:
+            return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
 
         try:
-            # 創建新的串流
-            stream = self.streaming_recognizer.create_stream()
+            raw_text = self._transcribe_samples(work_samples, 16000, rec)
+            if not raw_text and fallback_draft:
+                return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
+            final_line = self._finalize_pass2_text(raw_text, has_builtin_punct=has_builtin_punct)
+            return final_line, engine_name
+        except Exception as e:
+            logger.warning(f"[Two-Pass] 第二階段精修失敗，退回第一階段草稿: {e}")
+            return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
+
+    def stream_init(self, session_id, options=None):
+        """初始化串流／Two-Pass 即時字幕會話。
+        支援：
+          - 完整 Two-Pass（Pass 1 Zipformer 即時草稿 + Pass 2 SenseVoice/Paraformer 句末精修）
+          - 無串流模型後備（allow_vad_only=True 時，即使未下載 70MB Zipformer 也能直接用 VAD + Pass 2 出字幕）"""
+        from collections import deque
+        import time as _time
+
+        options = options or {}
+        allow_vad_only = options.get("allow_vad_only", True)
+        two_pass = options.get("two_pass", True)
+
+        pass1_available = False
+        init_error = None
+        if not self.streaming_initialized:
+            init_result = self.initialize_streaming()
+            if init_result.get("success"):
+                pass1_available = True
+            else:
+                init_error = init_result
+                if not allow_vad_only:
+                    return init_result
+                logger.info(
+                    f"[Two-Pass] 串流草稿模型未就緒，改以 VAD + 離線精修模式啟動會話 ({init_result.get('error')})"
+                )
+        else:
+            pass1_available = self.streaming_recognizer is not None
+
+        try:
+            stream = (
+                self.streaming_recognizer.create_stream()
+                if (pass1_available and self.streaming_recognizer is not None)
+                else None
+            )
             self.streaming_sessions[session_id] = {
                 "stream": stream,
+                "pass1_available": bool(stream is not None),
+                "two_pass": bool(two_pass),
+                "refine_profile": options.get("refine_profile", "auto"),
+                "source_label": options.get("source_label", ""),
+                "pause_sec": max(0.25, float(options.get("pause_sec", 0.52))),
+                "max_segment_sec": max(4.0, float(options.get("max_segment_sec", 10.0))),
+                "speech_threshold": max(0.0015, float(options.get("speech_threshold", 0.0045))),
+                "silence_threshold": max(0.0010, float(options.get("silence_threshold", 0.0032))),
+                "pre_roll": deque(maxlen=4),  # 保留最近約 0.4s 音訊，避免起音子音被切掉
+                "in_utterance": False,
+                "utterance_chunks": [],
+                "utterance_start_sample": 0,
+                "utterance_samples": 0,
+                "utterance_speech_samples": 0,
+                "trailing_silence_samples": 0,
                 "text_buffer": "",
+                "segments": [],
+                "last_draft_text": "",
+                "last_partial_text": "",
                 "sample_count": 0,
-                "start_time": __import__('time').time(),
+                "start_time": _time.time(),
             }
 
-            logger.info(f"串流會話已創建: {session_id}")
+            _, pass2_engine, _ = self._resolve_pass2_recognizer(options.get("refine_profile", "auto"))
+            logger.info(
+                f"串流會話已創建: {session_id} (two_pass={two_pass}, pass1={stream is not None}, pass2={pass2_engine})"
+            )
             return {
                 "success": True,
                 "session_id": session_id,
-                "message": "串流會話已初始化"
+                "pass1_available": bool(stream is not None),
+                "pass2_engine": pass2_engine,
+                "pass1_notice": init_error.get("error") if init_error else None,
+                "message": "串流會話已初始化",
             }
 
         except Exception as e:
@@ -1191,12 +1348,72 @@ class SherpaServer:
         """快速檢測音訊是否包含語音（基於能量）"""
         if len(samples) == 0:
             return False
-        # 計算 RMS 能量
         rms = np.sqrt(np.mean(samples ** 2))
         return rms > self.streaming_vad_threshold
 
+    @staticmethod
+    def _extract_online_result_text(result):
+        if isinstance(result, str):
+            return result.strip()
+        if hasattr(result, "text"):
+            return result.text.strip() if result.text else ""
+        return str(result).strip() if result else ""
+
+    def _commit_current_utterance(self, session, raw_draft=""):
+        """將目前累積的語音句送入 Pass-2 精修（或 Pass-1 標點定稿），寫入會話歷史並重置當前句狀態。"""
+        committed = []
+        stream = session.get("stream")
+        chunks = session.get("utterance_chunks") or []
+
+        if chunks:
+            seg_samples = np.concatenate(chunks).astype(np.float32, copy=False)
+            start_sec = session.get("utterance_start_sample", 0) / 16000.0
+            end_sec = (session.get("utterance_start_sample", 0) + len(seg_samples)) / 16000.0
+
+            if session.get("two_pass", True):
+                final_line, engine_used = self._refine_utterance_pass2(
+                    seg_samples,
+                    refine_profile=session.get("refine_profile", "auto"),
+                    fallback_draft=raw_draft,
+                )
+            else:
+                final_line = self._finalize_pass2_text(raw_draft, has_builtin_punct=False)
+                engine_used = "zipformer-1pass"
+
+            if final_line:
+                seg_item = {
+                    "index": len(session["segments"]),
+                    "text": final_line,
+                    "draft": to_traditional(raw_draft) if raw_draft else "",
+                    "start": round(start_sec, 2),
+                    "end": round(max(start_sec + 0.1, end_sec), 2),
+                    "engine": engine_used,
+                    "source": session.get("source_label", ""),
+                }
+                session["segments"].append(seg_item)
+                committed.append(seg_item)
+                session["text_buffer"] = self._smart_append_text(session["text_buffer"], final_line)
+                logger.info(
+                    f"[Two-Pass 定稿] #{seg_item['index']} ({seg_item['start']:.1f}s-{seg_item['end']:.1f}s, {engine_used}): {final_line}"
+                )
+
+        if stream is not None and self.streaming_recognizer is not None:
+            try:
+                self.streaming_recognizer.reset(stream)
+            except Exception:
+                pass
+
+        session["in_utterance"] = False
+        session["utterance_chunks"] = []
+        session["utterance_samples"] = 0
+        session["utterance_speech_samples"] = 0
+        session["trailing_silence_samples"] = 0
+        session["last_draft_text"] = ""
+        session["pre_roll"].clear()
+        return committed
+
     def stream_feed(self, session_id, audio_data, is_final=False):
-        """接收音頻數據並返回中間結果"""
+        """接收 16kHz 16-bit PCM 音訊片段，回傳 Pass-1 即時草稿與 Pass-2 句末精修結果。"""
         if session_id not in self.streaming_sessions:
             return {"success": False, "error": f"會話不存在: {session_id}"}
 
@@ -1206,86 +1423,124 @@ class SherpaServer:
             session = self.streaming_sessions[session_id]
             stream = session["stream"]
 
-            # 解碼 Base64 音頻數據
-            audio_bytes = base64.b64decode(audio_data)
-            samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+            audio_bytes = base64.b64decode(audio_data) if audio_data else b""
+            samples = (
+                np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                if len(audio_bytes) > 0
+                else np.zeros(0, dtype=np.float32)
+            )
 
-            # 音頻預處理：正規化音量、簡易降噪
-            samples = self._preprocess_audio(samples)
-
-            # 串流 VAD 檢測
+            # 注意：嚴禁對每個 100~250ms chunk 呼叫 _preprocess_audio（原本最多放大 5 倍 + <0.005 硬切零），
+            # 那會導致背景底噪暴衝、氣音子音被砍斷，以及 Zipformer RNN-T 狀態錯亂。
+            chunk_len = len(samples)
+            chunk_start_sample = session["sample_count"]
+            session["sample_count"] += chunk_len
             self.streaming_vad_total += 1
-            is_speech = True  # 預設有語音
 
-            if self.streaming_vad_enabled and not is_final:
-                is_speech = self._check_speech_energy(samples)
-                if not is_speech:
+            rms = float(np.sqrt(np.mean(samples * samples))) if chunk_len > 0 else 0.0
+            speech_th = session["speech_threshold"]
+            silence_th = session["silence_threshold"]
+
+            # 待機狀態（尚未進入語句）：只有能量跨過門檻才喚醒解碼，平時完全不耗 CPU
+            if not session["in_utterance"]:
+                if chunk_len > 0 and rms >= speech_th:
+                    session["in_utterance"] = True
+                    pre_chunks = list(session["pre_roll"])
+                    pre_len = sum(len(c) for c in pre_chunks)
+                    session["utterance_start_sample"] = max(0, chunk_start_sample - pre_len)
+                    session["utterance_chunks"] = pre_chunks + [samples]
+                    session["utterance_samples"] = pre_len + chunk_len
+                    session["utterance_speech_samples"] = chunk_len
+                    session["trailing_silence_samples"] = 0
+                    session["pre_roll"].clear()
+
+                    if stream is not None and self.streaming_recognizer is not None:
+                        for pc in pre_chunks:
+                            if len(pc) > 0:
+                                stream.accept_waveform(16000, pc)
+                        stream.accept_waveform(16000, samples)
+                else:
+                    if chunk_len > 0:
+                        session["pre_roll"].append(samples)
                     self.streaming_vad_skipped += 1
-                    # 靜音，返回上次結果，不送辨識
-                    last_text = session.get("last_partial_text", "")
+                    full_buf = session["text_buffer"]
+                    session["last_partial_text"] = full_buf
                     return {
                         "success": True,
                         "session_id": session_id,
-                        "partial_text": last_text,
+                        "draft_text": "",
+                        "committed_segments": [],
+                        "partial_text": full_buf,
+                        "full_text": full_buf,
                         "is_endpoint": False,
-                        "is_final": False,
+                        "is_final": bool(is_final),
                         "is_speech": False,
+                        "rms": round(rms, 5),
+                        "pass1_available": session["pass1_available"],
                     }
-
-            # 有語音或 is_final，餵入音頻數據
-            stream.accept_waveform(16000, samples)
-            session["sample_count"] += len(samples)
-
-            # 解碼並獲取中間結果
-            decode_count = 0
-            while self.streaming_recognizer.is_ready(stream):
-                self.streaming_recognizer.decode_stream(stream)
-                decode_count += 1
-
-            # 獲取當前結果
-            result = self.streaming_recognizer.get_result(stream)
-
-            # Debug: 看 result 的類型和內容
-            logger.debug(f"[串流] decode_count={decode_count}, result type={type(result)}, result={repr(result)[:200]}")
-
-            # 處理結果 - result 可能是字串或物件
-            if isinstance(result, str):
-                partial_text = result.strip()
-            elif hasattr(result, 'text'):
-                partial_text = result.text.strip() if result.text else ""
             else:
-                partial_text = str(result).strip() if result else ""
+                # 已在語句中：即使遇到句尾停頓靜音，也必須把靜音樣本餵進 stream，
+                # Zipformer 內建的 endpoint 偵測器才能正常看到句尾靜音並斷句！
+                if chunk_len > 0:
+                    session["utterance_chunks"].append(samples)
+                    session["utterance_samples"] += chunk_len
+                    if rms >= silence_th:
+                        session["utterance_speech_samples"] += chunk_len
+                        session["trailing_silence_samples"] = 0
+                    else:
+                        session["trailing_silence_samples"] += chunk_len
+                    if stream is not None and self.streaming_recognizer is not None:
+                        stream.accept_waveform(16000, samples)
 
-            # Debug log 僅在有文字時記錄
-            if partial_text:
-                logger.info(f"[串流] 即時結果: {partial_text}")
+            # 第一階段（Pass 1）：串流 Zipformer 即時草稿解碼
+            raw_draft = ""
+            zipformer_endpoint = False
+            if stream is not None and self.streaming_recognizer is not None:
+                while self.streaming_recognizer.is_ready(stream):
+                    self.streaming_recognizer.decode_stream(stream)
+                result = self.streaming_recognizer.get_result(stream)
+                raw_draft = self._extract_online_result_text(result)
+                zipformer_endpoint = bool(self.streaming_recognizer.is_endpoint(stream))
 
-            # 檢查是否檢測到端點（句子結束）
-            is_endpoint = self.streaming_recognizer.is_endpoint(stream)
-            if is_endpoint:
-                # 累積到 buffer，對完成的句子加標點
-                if partial_text:
-                    punctuated = self._add_punctuation(partial_text)
-                    session["text_buffer"] += punctuated
-                    logger.info(f"[串流] 端點檢測，加標點: {punctuated}")
-                # 重置 stream 以開始新句子
-                self.streaming_recognizer.reset(stream)
-                partial_text = ""
+            draft_text = to_traditional(raw_draft) if raw_draft else ""
+            session["last_draft_text"] = draft_text
 
-            # 返回累積的 buffer + 當前 partial
-            current_text = (session["text_buffer"] + partial_text).strip()
-            traditional_text = to_traditional(current_text)
+            # 判斷是否觸發句末定稿（Pass 2 精修）：
+            # 1. 呼叫端明確標記 is_final
+            # 2. Zipformer 偵測到語音端點（且至少累積到有效語音）
+            # 3. 停頓靜音達 pause_sec（預設 ~0.52s）
+            # 4. 連續講話不換氣達 max_segment_sec（預設 10s 遇微停頓 0.16s，或硬上限 14s 強制切子句）
+            utt_sec = session["utterance_samples"] / 16000.0
+            speech_sec = session["utterance_speech_samples"] / 16000.0
+            sil_sec = session["trailing_silence_samples"] / 16000.0
 
-            # 儲存給下次 VAD 跳過時使用
-            session["last_partial_text"] = traditional_text
+            pause_hit = speech_sec >= 0.18 and sil_sec >= session["pause_sec"]
+            ep_hit = zipformer_endpoint and (speech_sec >= 0.18 or bool(raw_draft))
+            max_sec = session["max_segment_sec"]
+            clause_limit_hit = (utt_sec >= max_sec and sil_sec >= 0.16) or (utt_sec >= max_sec + 4.0)
+
+            should_commit = bool(is_final or ep_hit or pause_hit or clause_limit_hit)
+            committed_segments = []
+
+            if should_commit:
+                committed_segments = self._commit_current_utterance(session, raw_draft=raw_draft)
+                draft_text = ""
+
+            combined_preview = self._smart_append_text(session["text_buffer"], draft_text).strip()
+            session["last_partial_text"] = combined_preview
 
             return {
                 "success": True,
                 "session_id": session_id,
-                "partial_text": traditional_text,
-                "is_endpoint": is_endpoint,
-                "is_final": is_final,
-                "is_speech": True,
+                "draft_text": draft_text,
+                "committed_segments": committed_segments,
+                "partial_text": combined_preview,
+                "full_text": session["text_buffer"],
+                "is_endpoint": bool(committed_segments),
+                "is_final": bool(is_final),
+                "is_speech": rms >= silence_th,
+                "rms": round(rms, 5),
+                "pass1_available": session["pass1_available"],
             }
 
         except Exception as e:
@@ -1295,7 +1550,7 @@ class SherpaServer:
             return {"success": False, "error": error_msg}
 
     def stream_end(self, session_id):
-        """結束串流會話並返回最終結果"""
+        """結束串流會話，對尚未結算的尾句執行最終 Pass-2 精修並回傳完整文字與時間軸段落。"""
         if session_id not in self.streaming_sessions:
             return {"success": False, "error": f"會話不存在: {session_id}"}
 
@@ -1305,83 +1560,52 @@ class SherpaServer:
             session = self.streaming_sessions[session_id]
             stream = session["stream"]
 
-            # 標記輸入結束
-            stream.input_finished()
+            raw_tail_draft = ""
+            if stream is not None and self.streaming_recognizer is not None:
+                try:
+                    stream.input_finished()
+                    while self.streaming_recognizer.is_ready(stream):
+                        self.streaming_recognizer.decode_stream(stream)
+                    raw_tail_draft = self._extract_online_result_text(
+                        self.streaming_recognizer.get_result(stream)
+                    )
+                except Exception as e:
+                    logger.debug(f"[stream_end] 讀取串流尾段草稿略過: {e}")
 
-            # 最後一次解碼
-            while self.streaming_recognizer.is_ready(stream):
-                self.streaming_recognizer.decode_stream(stream)
+            if session.get("in_utterance") and session.get("utterance_chunks"):
+                self._commit_current_utterance(session, raw_draft=raw_tail_draft)
+            elif raw_tail_draft and not session.get("segments"):
+                tail_line = self._finalize_pass2_text(raw_tail_draft, has_builtin_punct=False)
+                if tail_line:
+                    dur_now = round(session["sample_count"] / 16000.0, 2)
+                    seg_item = {
+                        "index": 0,
+                        "text": tail_line,
+                        "draft": to_traditional(raw_tail_draft),
+                        "start": 0.0,
+                        "end": max(0.2, dur_now),
+                        "engine": "zipformer-1pass",
+                        "source": session.get("source_label", ""),
+                    }
+                    session["segments"].append(seg_item)
+                    session["text_buffer"] = self._smart_append_text(session["text_buffer"], tail_line)
 
-            # 獲取最終結果（endpoint reset 後的剩餘文字）
-            final_result = self.streaming_recognizer.get_result(stream)
-            remaining_text = final_result.strip() if final_result else ""
-
-            logger.info(f"[stream_end] text_buffer='{session['text_buffer'][:50] if session['text_buffer'] else '(空)'}', remaining='{remaining_text[:50] if remaining_text else '(空)'}'")
-
-            # 組合最終文字
-            if session["text_buffer"]:
-                # 有 buffer（之前有觸發 endpoint）
-                if remaining_text and remaining_text not in session["text_buffer"]:
-                    # 還有剩餘文字，加標點後合併
-                    remaining_with_punc = self._add_punctuation(remaining_text)
-                    text_with_punc = (session["text_buffer"] + remaining_with_punc).strip()
-                else:
-                    # 沒有剩餘或已在 buffer 中
-                    text_with_punc = session["text_buffer"].strip()
-            elif remaining_text:
-                # 沒有 buffer 但有剩餘文字（短句沒觸發 endpoint）
-                text_with_punc = self._add_punctuation(remaining_text)
-                logger.info(f"[stream_end] 使用 remaining_text 作為最終結果")
-            else:
-                # 完全沒有文字，嘗試使用 last_partial_text
-                text_with_punc = session.get("last_partial_text", "").strip()
-                if text_with_punc:
-                    # 從繁體轉回簡體再加標點（last_partial_text 已經是繁體）
-                    logger.info(f"[stream_end] 使用 last_partial_text 作為最終結果: {text_with_punc[:30]}")
-
-            # 強制確保有句末標點（方案 A：提升標點覆蓋率）
-            if text_with_punc and not text_with_punc.endswith(('。', '？', '！', '，', '；', '：')):
-                # 再跑一次標點，確保有句末標點
-                text_with_punc = self._add_punctuation(text_with_punc)
-                # 如果還是沒有，強制加句號
-                if not text_with_punc.endswith(('。', '？', '！', '，', '；', '：')):
-                    text_with_punc += '。'
-                logger.info(f"[stream_end] 強制加句末標點: {text_with_punc[-10:]}")
-
-            # 保存原始文字（用於 debug）
-            raw_text = text_with_punc
-
-            # 計算時長
+            stream_final = (session["text_buffer"] or "").strip()
+            segments = list(session.get("segments") or [])
             duration = session["sample_count"] / 16000.0
             elapsed = time.time() - session["start_time"]
 
-            # 清理會話
             del self.streaming_sessions[session_id]
-
-            logger.info(f"串流會話結束: {session_id}, 結果: {text_with_punc[:50] if text_with_punc else '(空)'}...")
-
-            user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
-            extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
-            stream_final = to_traditional(
-                strip_short_trailing_period(
-                    localize_english_punct(
-                        format_lists(
-                            apply_punct_rules(
-                                clean_transcript(text_with_punc, extra_valid_redup=extra_redups)
-                            )
-                        )
-                    )
-                )
+            logger.info(
+                f"串流會話結束: {session_id}, 共 {len(segments)} 段, 結果: {stream_final[:60] if stream_final else '(空)'}"
             )
-            if user_hotwords:
-                stream_final = apply_offline_hotwords(stream_final, user_hotwords, score=self.hotwords_score)
-            stream_final = apply_emoji(stream_final)
 
             return {
                 "success": True,
                 "session_id": session_id,
                 "final_text": stream_final,
-                "raw_text": to_traditional(raw_text),
+                "raw_text": stream_final,
+                "segments": segments,
                 "duration": round(duration, 2),
                 "process_time": round(elapsed, 2),
             }

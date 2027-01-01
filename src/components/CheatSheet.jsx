@@ -112,6 +112,7 @@ const CheatSheet = () => {
             desc={t("cheatSheet.toTraditionalDesc")}
           />
           <Row label={t("cheatSheet.toSimplified")} keys={hk("clipboard-to-simplified", "CommandOrControl+Alt+S")} />
+          <Row label={t("cheatSheet.liveCaptions")} keys={hk("toggle-live-captions", "CommandOrControl+Alt+L")} />
           <Row label={t("cheatSheet.showWindow")} keys={hk("show-window", "CommandOrControl+Shift+Q")} />
           <Row label={t("cheatSheet.cheatSheet")} keys={hk("show-cheat-sheet", "CommandOrControl+Shift+H")} />
         </div>

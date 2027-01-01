@@ -193,3 +193,42 @@ export function encodeWav16Bit(pcm16kData, sampleRate = TARGET_RATE) {
 
   return buffer;
 }
+
+/**
+ * 將 Float32 音訊轉為 16-bit Signed PCM Int16Array。
+ * @param {Float32Array} pcmFloat32
+ * @returns {Int16Array}
+ */
+export function float32ToInt16Pcm(pcmFloat32) {
+  if (!pcmFloat32 || pcmFloat32.length === 0) return new Int16Array(0);
+  const out = new Int16Array(pcmFloat32.length);
+  for (let i = 0; i < pcmFloat32.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, pcmFloat32[i]));
+    out[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+  }
+  return out;
+}
+
+/**
+ * 安全將 Int16Array 編碼為 Base64（分塊處理，避免大緩衝區展開參數時觸發 Call Stack Overflow）。
+ * @param {Int16Array} int16Array
+ * @returns {string}
+ */
+export function int16PcmToBase64(int16Array) {
+  if (!int16Array || int16Array.length === 0) return "";
+  const bytes = new Uint8Array(
+    int16Array.buffer,
+    int16Array.byteOffset,
+    int16Array.byteLength
+  );
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const sub = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return btoa(binary);
+}

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { buildNativeLoopbackHelper } from "./build-native-helper.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const candidates = [
@@ -54,4 +55,12 @@ const args = [
   "sherpa_server.py",
 ];
 const r = spawnSync(py, args, { stdio: "inherit", cwd: root });
-process.exit(r.status ?? 1);
+if ((r.status ?? 1) !== 0) {
+  process.exit(r.status ?? 1);
+}
+
+// PyInstaller 建置完成後，一併編譯原生 WASAPI Process Loopback 擷取工具至 build_pyi/dist/sherpa_server/
+buildNativeLoopbackHelper({
+  requireArm64: process.env.SPEAKSLOW_REQUIRE_ARM64 === "1",
+});
+process.exit(0);

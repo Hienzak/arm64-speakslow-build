@@ -29,6 +29,10 @@ const HOTKEY_ACTIONS = {
     nameKey: 'settings.hotkeysTab.actions.clipboardToSimplified.name',
     descriptionKey: 'settings.hotkeysTab.actions.clipboardToSimplified.description',
   },
+  'toggle-live-captions': {
+    nameKey: 'settings.hotkeysTab.actions.toggleLiveCaptions.name',
+    descriptionKey: 'settings.hotkeysTab.actions.toggleLiveCaptions.description',
+  },
 };
 
 // 格式化快捷鍵顯示

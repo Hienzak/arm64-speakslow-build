@@ -1191,13 +1191,47 @@ const SettingsPage = () => {
                   </button>
                 </div>
 
-                {/* 串流辨識模式開關 */}
-                <div className="flex items-center justify-between">
+                {/* 路線 B：即時輔助字幕浮窗快速啟動入口 */}
+                <div className="flex items-center justify-between gap-4 pt-2 border-t border-gray-100 dark:border-gray-700/70">
                   <div>
-                    <label htmlFor="streaming-toggle" className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                      {t('settings.streamingMode')}
+                    <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                      {t('liveCaptions.settingsTitle')}
                     </label>
-                    <p className="text-xs text-orange-500 dark:text-orange-400 mt-0.5">
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      {t('liveCaptions.settingsDesc')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.electronAPI?.openLiveCaptions?.({ focus: false })}
+                    className="px-3 py-1.5 text-xs font-medium rounded-lg bg-sky-600 hover:bg-sky-700 text-white transition-colors shrink-0"
+                  >
+                    {t('liveCaptions.openBtn')}
+                  </button>
+                </div>
+
+                {/* 路線 A（實驗性核取方塊）：語音輸入時使用即時字幕預覽，預設不勾選，可隨時取消勾選 */}
+                <label
+                  htmlFor="streaming-experimental-checkbox"
+                  className="flex items-start gap-3 p-3 rounded-lg bg-amber-50/60 dark:bg-amber-900/15 border border-amber-200/70 dark:border-amber-700/40 cursor-pointer"
+                >
+                  <input
+                    id="streaming-experimental-checkbox"
+                    type="checkbox"
+                    checked={Boolean(settings.enable_streaming_mode)}
+                    onChange={(e) => handleToggleChange('enable_streaming_mode', e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        {t('settings.streamingMode')}
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-200/80 dark:bg-amber-800/60 text-amber-800 dark:text-amber-200">
+                        {t('settings.experimentalBadge')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
                       {t('settings.streamingModeDesc')}
                     </p>
                     {streamingModelStatus && (
@@ -1216,23 +1250,7 @@ const SettingsPage = () => {
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.enable_streaming_mode}
-                    onClick={() => handleToggleChange('enable_streaming_mode', !settings.enable_streaming_mode)}
-                    className={`${
-                      settings.enable_streaming_mode ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'
-                    } relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`${
-                        settings.enable_streaming_mode ? 'translate-x-4' : 'translate-x-0'
-                      } inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out`}
-                    />
-                  </button>
-                </div>
+                </label>
 
               </div>
             </div>
