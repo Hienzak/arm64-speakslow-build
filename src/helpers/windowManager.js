@@ -12,6 +12,9 @@ class WindowManager {
     this.liveCaptionsWindow = null; // Win11 風格即時輔助字幕浮窗
     this._liveCaptionsDock = "bottom"; // "bottom" | "top" | "free"
     this._liveCaptionsExpanded = false;
+    this._liveCaptionsHoverTimer = null;
+    this._liveCaptionsLastHover = false;
+    this._liveCaptionsOpenedByDictation = false;
     this.isQuitting = false; // 用於判斷是否真正退出
     this._miniRepaintTimer = null; // 迷你模式期間的低頻重繪心跳（防閒置鬼影）
     this.isMini = false; // 視窗目前是否為迷你尺寸（渲染端重載後用來重新同步）
@@ -947,15 +950,61 @@ class WindowManager {
     });
 
     this.liveCaptionsWindow.on("closed", () => {
+      this._stopLiveCaptionsHoverWatch();
       this.liveCaptionsWindow = null;
     });
 
     return this.liveCaptionsWindow;
   }
 
+  _startLiveCaptionsHoverWatch() {
+    this._stopLiveCaptionsHoverWatch();
+    const { screen } = require("electron");
+    this._liveCaptionsLastHover = null;
+    this._liveCaptionsHoverTimer = setInterval(() => {
+      const win = this.liveCaptionsWindow;
+      if (!win || win.isDestroyed() || !win.isVisible()) {
+        this._stopLiveCaptionsHoverWatch();
+        return;
+      }
+      try {
+        const pt = screen.getCursorScreenPoint();
+        const b = win.getBounds();
+        const inside =
+          pt.x >= b.x &&
+          pt.x <= b.x + b.width &&
+          pt.y >= b.y &&
+          pt.y <= b.y + b.height;
+        if (inside !== this._liveCaptionsLastHover) {
+          this._liveCaptionsLastHover = inside;
+          win.webContents.send("live-captions-hover", inside);
+        }
+      } catch (_e) { /* ignore */ }
+    }, 120);
+  }
+
+  _stopLiveCaptionsHoverWatch() {
+    if (this._liveCaptionsHoverTimer) {
+      clearInterval(this._liveCaptionsHoverTimer);
+      this._liveCaptionsHoverTimer = null;
+    }
+    this._liveCaptionsLastHover = null;
+  }
+
   async showLiveCaptionsWindow(options = {}) {
+    const wasVisible = this.isLiveCaptionsVisible();
     const win = await this.createLiveCaptionsWindow();
     if (!win || win.isDestroyed()) return null;
+
+    if (options.dictationOnly) {
+      if (!wasVisible) {
+        this._liveCaptionsOpenedByDictation = true;
+      }
+    } else {
+      // 使用者主動開啟即時字幕：不再視為臨時聽寫預覽視窗
+      this._liveCaptionsOpenedByDictation = false;
+    }
+
     // 打開或重新喚出時自動解除滑鼠穿透鎖，避免使用者找不到地方點
     try { win.setIgnoreMouseEvents(false); } catch (_e) { /* ignore */ }
     try {
@@ -968,10 +1017,34 @@ class WindowManager {
     } else {
       win.showInactive();
     }
+
+    this._startLiveCaptionsHoverWatch();
+
+    if (options.autoStart) {
+      const triggerAutoStart = () => {
+        if (win && !win.isDestroyed()) {
+          try { win.webContents.send("live-captions-auto-start"); } catch (_e) { /* ignore */ }
+        }
+      };
+      if (win.webContents.isLoading()) {
+        win.webContents.once("did-finish-load", triggerAutoStart);
+      } else {
+        triggerAutoStart();
+      }
+    }
     return win;
   }
 
+  hideLiveCaptionsIfDictationOnly() {
+    if (this._liveCaptionsOpenedByDictation) {
+      this._liveCaptionsOpenedByDictation = false;
+      this.hideLiveCaptionsWindow();
+    }
+  }
+
   hideLiveCaptionsWindow() {
+    this._stopLiveCaptionsHoverWatch();
+    this._liveCaptionsOpenedByDictation = false;
     if (this.liveCaptionsWindow && !this.liveCaptionsWindow.isDestroyed()) {
       try { this.liveCaptionsWindow.setIgnoreMouseEvents(false); } catch (_e) { /* ignore */ }
       this.liveCaptionsWindow.hide();

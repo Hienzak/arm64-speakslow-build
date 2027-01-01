@@ -1203,7 +1203,7 @@ const SettingsPage = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => window.electronAPI?.openLiveCaptions?.({ focus: false })}
+                    onClick={() => window.electronAPI?.openLiveCaptions?.({ focus: false, autoStart: true })}
                     className="px-3 py-1.5 text-xs font-medium rounded-lg bg-sky-600 hover:bg-sky-700 text-white transition-colors shrink-0"
                   >
                     {t('liveCaptions.openBtn')}

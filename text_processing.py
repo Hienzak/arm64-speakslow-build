@@ -1113,4 +1113,75 @@ def apply_offline_hotwords(text, words, score=2.0):
     return text
 
 
+# 常見純大寫英文縮寫白名單（避免被誤轉小寫；使用者個人詞庫會在之後覆寫保留精確大小寫）
+_KEEP_UPPER_ACRONYMS = frozenset({
+    "AI", "API", "CPU", "GPU", "NPU", "UI", "UX", "OS", "PC", "OK",
+    "ID", "IP", "URL", "USB", "PDF", "SRT", "TXT", "WAV", "MP3", "MP4",
+    "ARM", "ARM64", "X64", "X86", "SQL", "CLI", "SDK", "MCP", "LLM",
+    "ASR", "TTS", "VAD", "HDMI", "FPS", "GB", "MB", "KB", "TB", "TW",
+    "US", "UK", "VIP", "PR", "CI", "CD", "JSON", "HTML", "CSS", "HTTP",
+    "HTTPS", "SSH", "VPN", "DNS", "WASAPI", "NVIDIA", "AMD", "OMG",
+    "LOL", "CEO", "CTO", "PM", "KPI", "OKR", "FAQ", "PPT", "SOP",
+    "IT", "HR", "QA", "RD", "BGM", "NPC", "DLC", "RPG", "OBS", "RAM",
+    "SSD", "HDD", "WIFI", "BIOS", "HDMI", "RGB", "LED", "LCD", "OLED",
+    "USB", "LTE", "GPS", "NFC", "QR", "DIY", "FYI", "ASAP", "TBD",
+})
+
+_UPPER_WORD_RE = re.compile(r"\b([A-Z]{2,}(?:'[A-Z]+)?|[A-Z](?:'[A-Z]+))\b")
+_SENTENCE_START_RE = re.compile(r"(?:^|[.!?。！？\n]\s*)([a-z])")
+_FILLER_STRIP_RE = re.compile(r"[\s。！？，、.,!?~…·\-_\"'「」『』（）()]+")
+_SINGLE_FILLER_WORDS = frozenset({
+    "嗯", "恩", "啊", "哦", "喔", "呃", "额", "哼", "嘛", "欸", "诶", "唉", "哎",
+    "哈", "呵", "唔", "呜", "嗚",
+    "uh", "um", "mm", "hmm", "ah", "oh", "er", "eh", "huh", "mhm",
+})
+
+
+def normalize_english_case(text):
+    """修正串流 Zipformer / BPE 英文詞彙輸出全大寫的問題（例如 HELLO WORLD -> Hello world）。
+    - 僅處理「全大寫」英文詞，已含大小寫混排的詞（如 FastAPI、GitHub、iPhone）原樣保留。
+    - 保留常見縮寫（AI、API、CPU、OMG、SRT 等）與第一人稱 I / I'm / I've / I'll / I'd。
+    - 句首英文字自動首字大寫；後續若套用個人詞庫會以使用者設定的大小寫覆寫。
+    """
+    if not text:
+        return text
+    if not any("A" <= ch <= "Z" for ch in text):
+        return text
+
+    def _fix_word(m):
+        w = m.group(1)
+        # 處理帶縮寫撇號：I'M -> I'm, DON'T -> don't
+        if "'" in w:
+            base, suffix = w.split("'", 1)
+            if base == "I":
+                return "I'" + suffix.lower()
+            return base.lower() + "'" + suffix.lower()
+        if w in _KEEP_UPPER_ACRONYMS:
+            return w
+        return w.lower()
+
+    out = _UPPER_WORD_RE.sub(_fix_word, text)
+    # 英文第一人稱單獨大寫 I 保留（避免小寫 i）
+    out = re.sub(r"(?<![A-Za-z])i(?![A-Za-z])", "I", out)
+    # 句首小寫英文字母自動轉大寫
+    out = _SENTENCE_START_RE.sub(lambda m: m.group(0)[:-1] + m.group(1).upper(), out)
+    return out
+
+
+def is_filler_hallucination(text):
+    """判斷辨識結果是否為靜音／環境底噪誘發的單字語氣詞幻聽（如「嗯」「啊」「哦」）。"""
+    if not text:
+        return True
+    core = _FILLER_STRIP_RE.sub("", text).lower()
+    if not core:
+        return True
+    if core in _SINGLE_FILLER_WORDS:
+        return True
+    # 重複單字語氣詞（如「嗯嗯」「啊啊」）
+    if len(core) <= 3 and len(set(core)) == 1 and core[0] in _SINGLE_FILLER_WORDS:
+        return True
+    return False
+
+
+
 

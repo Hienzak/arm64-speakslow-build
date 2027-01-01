@@ -1283,32 +1283,39 @@ export default function App() {
     }
   }, [toggleRecording, handleCancelRecording, handleCopyLastResult]);
 
-  // TypeLess 模式事件監聽（按住錄音）
+  // TypeLess 模式事件監聽（鍵盤觸發鍵錄音）
+  // 依路線 A 實驗核取方塊（streamingMode）分流：
+  // - 未勾選（預設）：走原本最穩定的離線辨識路徑（startRecordingNormal）
+  // - 已勾選：走 Two-Pass 串流路徑（startStreaming），講話時即時投影到浮動字幕條並在停止後自動精修貼上
   useEffect(() => {
     if (!window.electronAPI || !typelessMode) return;
 
-    // 監聽 TypeLess 開始錄音事件
-    // Typeless 一律使用離線辨識路徑（startRecordingNormal），不受串流模式影響，
-    // 因此即使串流模型未下載/串流模式開啟，按住說話依然可用。
     const unsubscribeStart = window.electronAPI.onTypelessStartRecording?.(() => {
-      console.log('TypeLess: 收到開始錄音事件');
-      if (!isRecordingNormal && !isRecordingProcessingNormal && modelStatus.isReady) {
+      console.log('TypeLess: 收到開始錄音事件, streamingMode=', streamingMode);
+      if (streamingMode) {
+        if (!isRecordingStreaming && !isProcessingStreaming && !isInitializingStreaming && modelStatus.isReady) {
+          startStreaming();
+        }
+      } else if (!isRecordingNormal && !isRecordingProcessingNormal && modelStatus.isReady) {
         startRecordingNormal();
       }
     });
 
-    // 監聽 TypeLess 停止錄音事件
     const unsubscribeStop = window.electronAPI.onTypelessStopRecording?.(() => {
-      console.log('TypeLess: 收到停止錄音事件');
-      if (isRecordingNormal) {
+      console.log('TypeLess: 收到停止錄音事件, streamingMode=', streamingMode);
+      if (isRecordingStreaming) {
+        stopStreaming();
+      } else if (isRecordingNormal) {
         stopRecordingNormal();
       }
     });
 
-    // 監聽 TypeLess 取消錄音事件（錄音中按 Esc）：丟棄音訊，不轉錄、不貼上
     const unsubscribeCancel = window.electronAPI.onTypelessCancelRecording?.(() => {
       console.log('TypeLess: 收到取消錄音事件 (Esc)');
-      if (isRecordingNormal) {
+      if (isRecordingStreaming) {
+        cancelStreaming();
+        notifyCancel();
+      } else if (isRecordingNormal) {
         cancelRecordingNormal();
         notifyCancel();
       }
@@ -1319,7 +1326,23 @@ export default function App() {
       if (unsubscribeStop) unsubscribeStop();
       if (unsubscribeCancel) unsubscribeCancel();
     };
-  }, [typelessMode, isRecordingNormal, isRecordingProcessingNormal, modelStatus.isReady, startRecordingNormal, stopRecordingNormal, cancelRecordingNormal, showNotification]);
+  }, [
+    typelessMode,
+    streamingMode,
+    isRecordingNormal,
+    isRecordingProcessingNormal,
+    isRecordingStreaming,
+    isProcessingStreaming,
+    isInitializingStreaming,
+    modelStatus.isReady,
+    startRecordingNormal,
+    stopRecordingNormal,
+    cancelRecordingNormal,
+    startStreaming,
+    stopStreaming,
+    cancelStreaming,
+    notifyCancel,
+  ]);
 
   // 載入時把 TypeLess 切換狀態強制重置為「未錄音」，
   // 避免重載/HMR/崩潰後主進程 isActive 與前端脫鉤（按鍵 off-by-one）。
@@ -1742,7 +1765,7 @@ export default function App() {
                 : isRecording ? (commandMode ? t('panel.commandListening') : t('panel.recordingIndicator'))
                 : (isRecordingProcessing || isOptimizing) ? t('app.processing')
                 : commandMode ? t('panel.commandModeBadge')
-                : t('panel.miniIdle')}
+                : t('panel.miniIdle', { hotkey })}
             </div>
             <div className="text-[11px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5 overflow-hidden">
               {shouldMarquee ? (
@@ -1782,7 +1805,7 @@ export default function App() {
               <Copy className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={() => { try { window.electronAPI?.openLiveCaptions?.({ focus: false }); } catch (e) { /* ignore */ } }}
+              onClick={() => { try { window.electronAPI?.openLiveCaptions?.({ focus: false, autoStart: true }); } catch (e) { /* ignore */ } }}
               title={t('liveCaptions.openTooltip')}
               style={{ WebkitAppRegion: 'no-drag' }}
               className="shrink-0 px-1.5 py-1 rounded-lg text-gray-400 hover:text-sky-600 dark:hover:text-sky-300 hover:bg-gray-100 dark:hover:bg-gray-700/80 transition-colors"
@@ -1880,7 +1903,7 @@ export default function App() {
             </Tooltip>
             <Tooltip content={t('liveCaptions.openTooltip')} position="bottom">
               <button
-                onClick={() => window.electronAPI?.openLiveCaptions?.({ focus: false })}
+                onClick={() => window.electronAPI?.openLiveCaptions?.({ focus: false, autoStart: true })}
                 className="p-1.5 hover:bg-white/70 dark:hover:bg-gray-700/70 rounded-lg transition-colors text-gray-600 dark:text-gray-400"
               >
                 <span className="inline-flex items-center justify-center px-1 py-0.5 rounded border border-current text-[9.5px] font-bold leading-none tracking-tight">CC</span>

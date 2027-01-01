@@ -4,7 +4,11 @@ const fs = require("fs");
 module.exports = function register(ctx) {
   ipcMain.handle("open-live-captions", async (_event, options = {}) => {
     try {
-      await ctx.windowManager.showLiveCaptionsWindow(options);
+      await ctx.windowManager.showLiveCaptionsWindow({
+        focus: false,
+        autoStart: options.autoStart !== false,
+        ...options,
+      });
       return { success: true, state: ctx.liveCaptionsManager?.getState?.() || null };
     } catch (error) {
       ctx.logger?.error?.("開啟即時輔助字幕視窗失敗:", error);
@@ -34,7 +38,7 @@ module.exports = function register(ctx) {
         ctx.windowManager.hideLiveCaptionsWindow();
         return { success: true, visible: false };
       }
-      await ctx.windowManager.showLiveCaptionsWindow({ focus: false });
+      await ctx.windowManager.showLiveCaptionsWindow({ focus: false, autoStart: true });
       return { success: true, visible: true };
     } catch (error) {
       return { success: false, error: error.message };

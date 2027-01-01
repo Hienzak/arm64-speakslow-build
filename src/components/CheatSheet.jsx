@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Keyboard, Mic, X } from "lucide-react";
 import { useTranslation } from "../i18n";
+import { formatTriggerLabel } from "../utils/triggerLabel.mjs";
 
 /**
  * 快捷鍵速查表：忘記的時候隨時叫出來看。
@@ -45,7 +46,7 @@ const Row = ({ label, keys, desc }) => (
 const CheatSheet = () => {
   const { t } = useTranslation();
   const [hotkeys, setHotkeys] = useState({});
-  const [trigger, setTrigger] = useState("右 Ctrl");
+  const [triggerId, setTriggerId] = useState("default");
 
   useEffect(() => {
     (async () => {
@@ -55,10 +56,11 @@ const CheatSheet = () => {
       } catch (e) { /* 用預設顯示 */ }
       try {
         const trg = await window.electronAPI?.getSetting?.("typeless_trigger", "default");
-        if (trg && trg !== "default") setTrigger(String(trg).toUpperCase());
+        if (trg) setTriggerId(String(trg));
       } catch (e) { /* ignore */ }
     })();
   }, []);
+  const trigger = formatTriggerLabel(triggerId, t);
 
   const close = () => {
     try { window.electronAPI?.closeCheatSheet?.(); } catch (e) { /* ignore */ }
@@ -112,7 +114,7 @@ const CheatSheet = () => {
             desc={t("cheatSheet.toTraditionalDesc")}
           />
           <Row label={t("cheatSheet.toSimplified")} keys={hk("clipboard-to-simplified", "CommandOrControl+Alt+S")} />
-          <Row label={t("cheatSheet.liveCaptions")} keys={hk("toggle-live-captions", "CommandOrControl+Alt+L")} />
+          <Row label={t("cheatSheet.liveCaptions")} keys={hk("toggle-live-captions", "CommandOrControl+Alt+C")} />
           <Row label={t("cheatSheet.showWindow")} keys={hk("show-window", "CommandOrControl+Shift+Q")} />
           <Row label={t("cheatSheet.cheatSheet")} keys={hk("show-cheat-sheet", "CommandOrControl+Shift+H")} />
         </div>

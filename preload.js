@@ -126,6 +126,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("live-captions-dictation-preview", handler);
     return () => ipcRenderer.removeListener("live-captions-dictation-preview", handler);
   },
+  onLiveCaptionsHover: (callback) => {
+    const handler = (_event, isHovered) => callback(Boolean(isHovered));
+    ipcRenderer.on("live-captions-hover", handler);
+    return () => ipcRenderer.removeListener("live-captions-hover", handler);
+  },
+  onLiveCaptionsAutoStart: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("live-captions-auto-start", handler);
+    return () => ipcRenderer.removeListener("live-captions-auto-start", handler);
+  },
 
   // 模型文件管理
   checkModelFiles: () => ipcRenderer.invoke("check-model-files"),

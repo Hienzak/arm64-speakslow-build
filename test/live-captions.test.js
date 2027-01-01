@@ -168,3 +168,21 @@ test("LiveCaptionsManager coordinates dual sessions and applies Personal Vocabul
   assert.equal(endedSessions.length, 2);
   assert.ok(events.some((e) => e.payload.type === "caption-update"));
 });
+
+test("formatTriggerLabel returns exact user-configured dictation trigger name", async () => {
+  const { formatTriggerLabel } = await import("../src/utils/triggerLabel.mjs");
+  const dict = {
+    "panel.hotkeyName": "右 Alt / 右 Ctrl",
+    "settings.typelessTriggerDefaultMac": "右 Option（預設）",
+    "settings.typelessTriggerCtrlRight": "右 Ctrl",
+    "settings.typelessTriggerAltRight": "右 Alt",
+  };
+  const t = (k) => dict[k] || k;
+
+  assert.equal(formatTriggerLabel("default", t, "win32"), "右 Alt / 右 Ctrl");
+  assert.equal(formatTriggerLabel("ctrlRight", t, "win32"), "右 Ctrl");
+  assert.equal(formatTriggerLabel("altRight", t, "win32"), "右 Alt");
+  assert.equal(formatTriggerLabel("f8", t, "win32"), "F8");
+  assert.equal(formatTriggerLabel("f10", t, "win32"), "F10");
+  assert.equal(formatTriggerLabel("default", t, "darwin"), "右 Option（預設）");
+});

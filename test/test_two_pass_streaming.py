@@ -172,6 +172,33 @@ class TestTwoPassStreaming(unittest.TestCase):
         self.assertEqual(len(r_commit["committed_segments"]), 1)
         self.assertIn("FastAPI", r_commit["committed_segments"][0]["text"])
 
+    def test_english_all_caps_normalization_and_filler_hallucination_suppression(self):
+        import text_processing as tp
+
+        self.assertEqual(
+            tp.normalize_english_case("HELLO WORLD THIS IS AN API TEST"),
+            "Hello world this is an API test",
+        )
+        self.assertEqual(
+            tp.normalize_english_case("I'M USING CPU AND GPU ON ARM64"),
+            "I'm using CPU and GPU on ARM64",
+        )
+        # 個人詞庫覆寫仍維持精確大小寫
+        norm = tp.normalize_english_case("WE USE FAST API WITH PY TORCH")
+        self.assertEqual(
+            tp.apply_offline_hotwords(norm, ["FastAPI", "PyTorch"], score=2.0),
+            "We use FastAPI with PyTorch",
+        )
+
+        # 低能量單字語氣幻聽（「嗯。」）在無草稿時應被過濾，不輸出假字幕
+        srv = self._build_server(with_pass1=False)
+        srv._pass2_transcribe_fn = lambda _seg, _prof: ("嗯。", "sensevoice", True)
+        srv.stream_init("hallu-session", {"two_pass": True, "allow_vad_only": True})
+        srv.stream_feed("hallu-session", _make_pcm_b64(0.35, amplitude=0.015))
+        r_commit = srv.stream_feed("hallu-session", _make_pcm_b64(0.6, amplitude=0.0))
+        self.assertEqual(r_commit["committed_segments"], [])
+        self.assertEqual(r_commit["full_text"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

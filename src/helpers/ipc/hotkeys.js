@@ -332,7 +332,7 @@ module.exports = function register(ctx) {
     }
   });
 
-  // 設定 TypeLess 觸發鍵(issue #12:可自訂,避開與其他軟體衝突)。即時生效 + 存 DB。
+  // 設定 TypeLess 觸發鍵(issue #12:可自訂,避開與其他軟體衝突)。即時生效 + 存 DB + 跨視窗廣播。
   ipcMain.handle("set-typeless-trigger", async (event, triggerId) => {
     try {
       if (!ctx.typelessManager) {
@@ -340,6 +340,13 @@ module.exports = function register(ctx) {
       }
       ctx.typelessManager.setTriggerById(triggerId);
       await ctx.databaseManager.setSetting('typeless_trigger', triggerId);
+      require("electron").BrowserWindow.getAllWindows().forEach((w) => {
+        if (!w.isDestroyed()) {
+          try {
+            w.webContents.send("setting-changed", { key: "typeless_trigger", value: triggerId });
+          } catch (_e) { /* ignore */ }
+        }
+      });
       return { success: true };
     } catch (error) {
       ctx.logger.error("設定 TypeLess 觸發鍵失敗:", error);
@@ -603,7 +610,7 @@ module.exports = function register(ctx) {
         self.windowManager?.createCheatSheetWindow?.().catch(() => {});
       });
 
-      // 即時輔助字幕浮窗開關（Ctrl+Alt+L）
+      // 即時輔助字幕浮窗開關（預設 Ctrl+Alt+C：開啟並直接自動啟動串流，再按一次停止並隱藏）
       ctx.hotkeyManager.setActionCallback('toggle-live-captions', async (info) => {
         self.logger.info(`快捷鍵觸發: toggle-live-captions (${info.accelerator})`);
         try {
@@ -613,7 +620,7 @@ module.exports = function register(ctx) {
             }
             self.windowManager.hideLiveCaptionsWindow();
           } else {
-            await self.windowManager?.showLiveCaptionsWindow?.({ focus: false });
+            await self.windowManager?.showLiveCaptionsWindow?.({ focus: false, autoStart: true });
           }
         } catch (err) {
           self.logger.warn('切換即時輔助字幕失敗:', err.message);
@@ -625,6 +632,16 @@ module.exports = function register(ctx) {
       const defaults = ctx.hotkeyManager.getDefaultHotkeys();
       // 合併：預設值為基礎，已保存的設定覆蓋
       const hotkeyConfig = { ...defaults, ...(savedHotkeys || {}) };
+      // 舊版預設 CommandOrControl+Alt+L 在 Win11 容易與系統快捷鍵衝突，自動遷移至 CommandOrControl+Alt+C
+      if (savedHotkeys && savedHotkeys['toggle-live-captions'] === 'CommandOrControl+Alt+L') {
+        hotkeyConfig['toggle-live-captions'] = defaults['toggle-live-captions'];
+        try {
+          await ctx.databaseManager.setSetting('custom_hotkeys', {
+            ...savedHotkeys,
+            'toggle-live-captions': defaults['toggle-live-captions'],
+          });
+        } catch (_e) { /* ignore */ }
+      }
 
       // 註冊所有快捷鍵
       // 略過已停用的錄音熱鍵：toggle-recording（已統一為 TypeLess 右 Alt）

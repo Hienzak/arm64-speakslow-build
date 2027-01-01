@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Keyboard, RotateCcw, Check, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "../i18n";
+import { formatTriggerLabel } from "../utils/triggerLabel.mjs";
 
 // 快捷鍵操作定義（文案放在語系檔 settings.hotkeysTab.actions）
 const HOTKEY_ACTIONS = {
@@ -107,7 +108,7 @@ const keyEventToAccelerator = (e) => {
 };
 
 // 單個快捷鍵設定項
-const HotkeyItem = ({ actionId, actionInfo, currentHotkey, defaultHotkey, onUpdate, onReset }) => {
+const HotkeyItem = ({ actionId, actionInfo, currentHotkey, defaultHotkey, triggerLabel, onUpdate, onReset }) => {
   const { t } = useTranslation();
   const spaceLabel = t('settings.hotkeysTab.spaceKey');
   const [isRecording, setIsRecording] = useState(false);
@@ -216,7 +217,7 @@ const HotkeyItem = ({ actionId, actionInfo, currentHotkey, defaultHotkey, onUpda
       <div className="flex items-center gap-2">
         {isTypeless ? (
           <div className="flex-1 px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg text-center font-mono text-gray-700 dark:text-gray-300">
-            {t('settings.hotkeysTab.typelessFixed')}
+            {triggerLabel || t('settings.hotkeysTab.typelessFixed')}
           </div>
         ) : isRecording ? (
           <>
@@ -272,6 +273,7 @@ const HotkeySettings = () => {
   const { t } = useTranslation();
   const [hotkeys, setHotkeys] = useState({});
   const [defaults, setDefaults] = useState({});
+  const [triggerId, setTriggerId] = useState('default');
   const [loading, setLoading] = useState(true);
 
   // 載入快捷鍵設定
@@ -284,6 +286,8 @@ const HotkeySettings = () => {
             setHotkeys(result.hotkeys || {});
             setDefaults(result.defaults || {});
           }
+          const savedTrigger = await window.electronAPI.getSetting?.('typeless_trigger', 'default');
+          if (savedTrigger) setTriggerId(String(savedTrigger));
         }
       } catch (err) {
         console.error('載入快捷鍵設定失敗:', err);
@@ -293,6 +297,15 @@ const HotkeySettings = () => {
     };
 
     loadSettings();
+
+    const offSetting = window.electronAPI?.onSettingChanged?.((data) => {
+      if (data?.key === 'typeless_trigger' && typeof data.value === 'string') {
+        setTriggerId(data.value || 'default');
+      }
+    });
+    return () => {
+      if (typeof offSetting === 'function') offSetting();
+    };
   }, []);
 
   const handleUpdate = (actionId, newHotkey) => {
@@ -353,6 +366,7 @@ const HotkeySettings = () => {
             actionInfo={actionInfo}
             currentHotkey={hotkeys[actionId] || defaults[actionId]}
             defaultHotkey={defaults[actionId]}
+            triggerLabel={actionId === 'typeless-recording' ? formatTriggerLabel(triggerId, t) : ''}
             onUpdate={handleUpdate}
             onReset={handleReset}
           />

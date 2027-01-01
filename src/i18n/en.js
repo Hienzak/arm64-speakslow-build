@@ -528,7 +528,7 @@ export default {
     miniExpand: 'Expand panel',
     miniHide: 'Hide (bring back with the hotkey or tray)',
     closeToTray: 'Hide to tray (app keeps running)',
-    miniIdle: 'Press Right Alt to talk',
+    miniIdle: 'Press {hotkey} to talk',
     editTitle: 'Confirm Before Paste',
     editTitleFix: 'Fix Last Dictation',
     editHintsFix: 'Enter to replace · Ctrl+Enter to paste only · Esc to cancel',
@@ -765,7 +765,7 @@ export default {
 
   // Live Captions floating bar (Route B primary + Route A preview)
   liveCaptions: {
-    openTooltip: 'Live Captions (Ctrl+Alt+L)',
+    openTooltip: 'Live Captions (Ctrl+Alt+C)',
     settingsTitle: 'Live Captions (System Audio / Specific App / Meetings)',
     settingsDesc: 'Win11-style always-on-top caption bar. Capture audio from a specific app (Chrome, Zoom, Teams), all system audio, or dual-track meetings, and export SRT subtitles.',
     openBtn: 'Open Live Captions',
@@ -792,8 +792,9 @@ export default {
     expandHistory: 'Expand transcript history',
     collapseHistory: 'Collapse to compact bar',
     lockClickThrough: 'Lock click-through (clicks pass to windows underneath)',
-    lockedHint: 'Click-through locked (hover the button on the right or press Ctrl+Alt+L to unlock)',
+    lockedHint: 'Click-through locked (hover top-right button or press Ctrl+Alt+C to unlock)',
     unlockBtn: 'Unlock',
+    jumpLatest: '↓ Latest',
     copyAll: 'Copy full transcript',
     exportTxt: 'Export .txt transcript',
     exportSrt: 'Export .srt subtitles',

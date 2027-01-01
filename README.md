@@ -10,7 +10,7 @@
 
 ![Arch](https://img.shields.io/badge/Windows-ARM64%20%26%20x64%20原生版-0078D6)
 ![Base](https://img.shields.io/badge/原版-SpeakSlow%20v1.0.41-green)
-![Version](https://img.shields.io/badge/目前版本-v1.0.41--arm64.10-blue)
+![Version](https://img.shields.io/badge/目前版本-v1.0.41--arm64.11-blue)
 ![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey)
 
 </div>
@@ -21,13 +21,13 @@
 
 這份專案改自 [Jeffrey0117/SpeakSlow](https://github.com/Jeffrey0117/SpeakSlow)（`v1.0.41`）：
 - **語音輸入**：按一下熱鍵（預設 **右 Alt / 右 Ctrl**）開始講話，講完再按一下，文字自動貼到游標位置，完全離線不連網。
-- **即時輔助字幕（`Ctrl + Alt + L`）**：像 Windows 11 內建字幕一樣的置頂半透明字幕條，除了抓全系統聲音，還支援**單獨指定抓某一個軟體的聲音**（例如只抓 Chrome 課程影片或 Zoom / Teams 會議，不混入其他背景音），也能開啟「雙軌會議模式」同時記錄對方跟自己的麥克風，並匯出 `.txt` 或 `.srt` 時間軸字幕檔。
+- **即時輔助字幕（`Ctrl + Alt + C`）**：像 Windows 11 內建字幕一樣的置頂半透明字幕條，滑鼠移開會自動收起設定列只留純字幕，除了抓全系統聲音，還支援**單獨指定抓某一個軟體的聲音**（例如只抓 Chrome 課程影片或 Zoom / Teams 會議，不混入其他背景音），也能開啟「雙軌會議模式」同時記錄對方跟自己的麥克風，並匯出 `.txt` 或 `.srt` 時間軸字幕檔。
 
 ---
 
 ## 下載哪一個？
 
-直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.10`**：
+直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.11`**：
 
 ### 1. Surface Pro 12 ／ Snapdragon X 系列 ARM 筆電（原生 `ARM64`）
 | 版本 | 檔名 | 要選哪個？ |
@@ -51,7 +51,7 @@
 ## 跟原版 `v1.0.41` 差在哪？
 
 - **同時提供 ARM64 原生版與 x64 版**：ARM 筆電不用靠 Prism 模擬跑，更順也更省電；同時停用上游自動覆寫更新，確保自訂功能不被洗掉。
-- **新增 Win11 風格「即時輔助字幕」＋「指定單一軟體抓音」**：按 `Ctrl + Alt + L` 或主面板 `CC` 鈕即可開啟，免裝虛擬音源驅動就能單獨抓指定軟體（Chrome / Zoom / Teams / PotPlayer 等）、全系統聲音或雙軌會議字幕，支援滑鼠穿透鎖定與匯出 `.srt` 字幕。
+- **新增 Win11 風格「即時輔助字幕」＋「指定單一軟體抓音」**：按 `Ctrl + Alt + C` 或主面板 `CC` 鈕即可直接開啟並自動開跑，免裝虛擬音源驅動就能單獨抓指定軟體（Chrome / Zoom / Teams / PotPlayer 等）、全系統聲音或雙軌會議字幕，支援滑鼠移開自動隱藏設定列、鎖定穿透與匯出 `.srt` 字幕。
 - **Two-Pass 雙階段串流精修**：邊播邊出草稿、遇到停頓自動以 `SenseVoiceSmall`（中英日韓粵多語＋內建標點）或 `Paraformer` 搭配個人詞庫精修整句；語音輸入的即時字幕預覽也做成設定頁可隨時取消勾選的實驗選項（預設關閉）。
 - **多了中英夾雜更好用的辨識模型**：在設定的「語音辨識模型」裡可切換到 **`中英雙語（SenseVoice）`**。
 - **「熱詞」和「字典」合併成「個人詞庫」**：人名、專有名詞統一在同一頁管理，支援台灣模糊音修正、防止人名一簡多繁被誤改，以及改錯字時一鍵「**+ 記進詞庫**」。
@@ -65,6 +65,7 @@
 
 | 版本 | 重點更新 | 詳細說明 |
 | :--- | :--- | :--- |
+| **`v1.0.41-arm64.11`** | 即時字幕寬度自適應流式排版、滑鼠移開自動隱藏設定列（含鎖定時）、留存更久歷史可滾輪回看、熱鍵改 `Ctrl+Alt+C` 單鍵開關自動開跑、修英文全大寫與靜音「嗯」幻聽、修路線 A 按鍵分流與自訂觸發鍵顯示 | [更新說明](docs/release-notes/v1.0.41-arm64.11.md) |
 | **`v1.0.41-arm64.10`** | 新增 Win11 風格「即時輔助字幕」（支援單獨抓指定軟體聲音、雙軌會議、SRT 匯出）、升級 Two-Pass 雙階段精修、設定頁路線 A 實驗核取方塊，並同步提供 ARM64 與 x64 雙架構安裝包 | [更新說明](docs/release-notes/v1.0.41-arm64.10.md) |
 | **`v1.0.41-arm64.9`** | 修好人名被重複轉繁體改成錯字的問題、改善收音清晰度、把「熱詞」與「字典」合併成「個人詞庫」並支援改字一鍵加入詞庫 | [更新說明](docs/release-notes/v1.0.41-arm64.9.md) |
 | **`v1.0.41-arm64.8`** | 加強中文人名與近音字比對（平捲舌、前後鼻音、常見姓氏讀音），強度拉桿改成離線也會生效並自動記住 | [更新說明](docs/release-notes/v1.0.41-arm64.8.md) |

@@ -528,7 +528,7 @@ export default {
     miniExpand: '展开面板',
     miniHide: '收起来（热键或托盘可叫回）',
     closeToTray: '收到托盘（不会关闭程序）',
-    miniIdle: '按 右 Alt 说话',
+    miniIdle: '按 {hotkey} 说话',
     editTitle: '确认后粘贴',
     editTitleFix: '修改上一句',
     editHintsFix: 'Enter 替换原文 · Ctrl+Enter 只粘贴 · Esc 取消',
@@ -765,7 +765,7 @@ export default {
 
   // 实时辅助字幕浮窗（路线 B 主功能 + 路线 A 预览）
   liveCaptions: {
-    openTooltip: '实时辅助字幕 (Ctrl+Alt+L)',
+    openTooltip: '实时辅助字幕 (Ctrl+Alt+C)',
     settingsTitle: '实时辅助字幕（电脑声音／指定软件／会议字幕）',
     settingsDesc: '像 Windows 11 内置实时字幕一样置顶显示，可单独指定采集某个软件（如 Chrome、Zoom、Teams）或全系统声音，并支持导出 SRT 字幕档。',
     openBtn: '开启实时字幕',
@@ -792,8 +792,9 @@ export default {
     expandHistory: '展开逐字稿历史',
     collapseHistory: '收合为精简字幕条',
     lockClickThrough: '锁定鼠标穿透（看视频点击不挡画面）',
-    lockedHint: '鼠标穿透已锁定（移到右侧按钮或按 Ctrl+Alt+L 可解锁）',
+    lockedHint: '鼠标穿透已锁定（移到右上角按钮或按 Ctrl+Alt+C 可解锁）',
     unlockBtn: '解锁交互',
+    jumpLatest: '↓ 回最新字幕',
     copyAll: '复制全部逐字稿',
     exportTxt: '导出 .txt 逐字稿',
     exportSrt: '导出 .srt 时间轴字幕',

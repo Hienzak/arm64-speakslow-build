@@ -39,6 +39,8 @@ from text_processing import (
     apply_offline_hotwords,
     extract_hotword_redups,
     format_hotword_for_streaming,
+    normalize_english_case,
+    is_filler_hallucination,
 )
 
 # 設置日誌
@@ -1213,6 +1215,7 @@ class SherpaServer:
                 )
             )
         )
+        line = normalize_english_case(line)
         if user_hotwords:
             line = apply_offline_hotwords(line, user_hotwords, score=self.hotwords_score)
         line = apply_emoji(line)
@@ -1220,37 +1223,46 @@ class SherpaServer:
 
     def _refine_utterance_pass2(self, seg_samples, refine_profile="auto", fallback_draft=""):
         """對剛結束的一句完整原始 PCM 執行第二階段高精準離線辨識（SenseVoiceSmall / Paraformer）。"""
-        if seg_samples is None or len(seg_samples) < int(16000 * 0.14):
+        if seg_samples is None or len(seg_samples) < int(16000 * 0.22):
             return "", "too_short"
 
         max_val = float(np.max(np.abs(seg_samples)))
-        if max_val < 0.0032:
+        seg_rms = float(np.sqrt(np.mean(seg_samples * seg_samples)))
+        if max_val < 0.008 or seg_rms < 0.0042:
             return "", "silence"
 
         # 測試注入鉤子（供單元測試在不載入 ONNX 權重時驗證 Two-Pass 切句與精修管線）
         custom_fn = getattr(self, "_pass2_transcribe_fn", None)
         if callable(custom_fn):
             raw_out, engine_name, has_punct = custom_fn(seg_samples, refine_profile)
-            return self._finalize_pass2_text(raw_out, has_builtin_punct=has_punct), engine_name
+            final_line = self._finalize_pass2_text(raw_out, has_builtin_punct=has_punct)
+            if is_filler_hallucination(final_line) and (seg_rms < 0.025 or not (fallback_draft or "").strip()):
+                return "", "filler_filtered"
+            return final_line, engine_name
 
         if not self.initialized:
             init_res = self.initialize()
             if not init_res.get("success"):
                 return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
 
-        # 防幻聽閘門：僅在 precog 未使用共用 self.vad 時，確認該段確實含有人聲
+        # 防幻聽閘門：僅在 precog 未使用共用 self.vad 時，確認該段確實含足夠長度的人聲
         precog_state = getattr(self, "precog", None)
         precog_busy = bool(precog_state and precog_state.get("active"))
+        vad_speech_sec = None
         if self.vad is not None and not precog_busy:
             vad_segs = self._vad_segment_list(seg_samples)
             if not vad_segs:
                 logger.debug("[Two-Pass] Silero VAD 判定該段無語音，略過解碼防幻聽")
                 return "", "vad_filtered"
+            vad_speech_sec = sum(len(s) for s in vad_segs) / 16000.0
+            if vad_speech_sec < 0.22:
+                logger.debug(f"[Two-Pass] Silero VAD 有效語音過短 ({vad_speech_sec:.2f}s)，略過解碼防幻聽")
+                return "", "vad_too_short"
 
-        # 整句溫和音量正規化（只針對整句做一次，避免逐 chunk 放大造成爆音與狀態跳變）
+        # 溫和音量正規化（只對確實有訊號的句子微調，不放大微弱底噪以免 SenseVoice 幻聽「嗯」）
         work_samples = seg_samples
-        if 0.004 < max_val < 0.12:
-            gain = min(0.45 / max_val, 3.5)
+        if 0.012 < max_val < 0.12:
+            gain = min(0.35 / max_val, 2.2)
             work_samples = np.clip(seg_samples * gain, -1.0, 1.0).astype(np.float32)
 
         rec, engine_name, has_builtin_punct = self._resolve_pass2_recognizer(refine_profile)
@@ -1260,8 +1272,18 @@ class SherpaServer:
         try:
             raw_text = self._transcribe_samples(work_samples, 16000, rec)
             if not raw_text and fallback_draft:
-                return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
-            final_line = self._finalize_pass2_text(raw_text, has_builtin_punct=has_builtin_punct)
+                final_line = self._finalize_pass2_text(fallback_draft, has_builtin_punct=False)
+                engine_name = "pass1_fallback"
+            else:
+                final_line = self._finalize_pass2_text(raw_text, has_builtin_punct=has_builtin_punct)
+
+            # 抑制無聲／底噪下 SenseVoice 或 Paraformer 腦補出的單字語氣詞（「嗯」「啊」「哦」等）
+            if is_filler_hallucination(final_line):
+                has_draft = bool((fallback_draft or "").strip()) and not is_filler_hallucination(fallback_draft)
+                short_speech = (vad_speech_sec is not None and vad_speech_sec < 0.65) or (len(seg_samples) < int(16000 * 1.2))
+                if not has_draft and (seg_rms < 0.025 or short_speech):
+                    logger.debug(f"[Two-Pass] 過濾疑似底噪單字幻聽: '{final_line}' (rms={seg_rms:.4f})")
+                    return "", "filler_filtered"
             return final_line, engine_name
         except Exception as e:
             logger.warning(f"[Two-Pass] 第二階段精修失敗，退回第一階段草稿: {e}")
@@ -1307,10 +1329,10 @@ class SherpaServer:
                 "two_pass": bool(two_pass),
                 "refine_profile": options.get("refine_profile", "auto"),
                 "source_label": options.get("source_label", ""),
-                "pause_sec": max(0.25, float(options.get("pause_sec", 0.52))),
+                "pause_sec": max(0.25, float(options.get("pause_sec", 0.55))),
                 "max_segment_sec": max(4.0, float(options.get("max_segment_sec", 10.0))),
-                "speech_threshold": max(0.0015, float(options.get("speech_threshold", 0.0045))),
-                "silence_threshold": max(0.0010, float(options.get("silence_threshold", 0.0032))),
+                "speech_threshold": max(0.0030, float(options.get("speech_threshold", 0.0085))),
+                "silence_threshold": max(0.0020, float(options.get("silence_threshold", 0.0055))),
                 "pre_roll": deque(maxlen=4),  # 保留最近約 0.4s 音訊，避免起音子音被切掉
                 "in_utterance": False,
                 "utterance_chunks": [],
@@ -1502,7 +1524,9 @@ class SherpaServer:
                 raw_draft = self._extract_online_result_text(result)
                 zipformer_endpoint = bool(self.streaming_recognizer.is_endpoint(stream))
 
-            draft_text = to_traditional(raw_draft) if raw_draft else ""
+            draft_text = normalize_english_case(to_traditional(raw_draft)) if raw_draft else ""
+            if is_filler_hallucination(draft_text) and rms < 0.020:
+                draft_text = ""
             session["last_draft_text"] = draft_text
 
             # 判斷是否觸發句末定稿（Pass 2 精修）：
@@ -1890,7 +1914,7 @@ class SherpaServer:
             # 純英文行轉英文標點慣例（半形 + 句首大寫），中英混雜行不動
             text_with_punc = localize_english_punct(text_with_punc)
 
-            final_text = to_traditional(strip_short_trailing_period(text_with_punc))
+            final_text = normalize_english_case(to_traditional(strip_short_trailing_period(text_with_punc)))
             if user_hotwords:
                 before_hw = final_text
                 final_text = apply_offline_hotwords(final_text, user_hotwords, score=self.hotwords_score)

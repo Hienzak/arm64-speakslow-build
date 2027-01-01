@@ -528,7 +528,7 @@ export default {
     miniExpand: '展開面板',
     miniHide: '收起來（熱鍵或托盤可叫回）',
     closeToTray: '收到托盤（不會關閉程式）',
-    miniIdle: '按 右 Alt 說話',
+    miniIdle: '按 {hotkey} 說話',
     editTitle: '確認後貼上',
     editTitleFix: '修改上一句',
     editHintsFix: 'Enter 取代原文 · Ctrl+Enter 只貼上 · Esc 取消',
@@ -765,7 +765,7 @@ export default {
 
   // 即時輔助字幕浮窗（路線 B 主功能 + 路線 A 預覽）
   liveCaptions: {
-    openTooltip: '即時輔助字幕 (Ctrl+Alt+L)',
+    openTooltip: '即時輔助字幕 (Ctrl+Alt+C)',
     settingsTitle: '即時輔助字幕（電腦聲音／指定軟體／會議字幕）',
     settingsDesc: '像 Windows 11 內建即時字幕一樣置頂顯示，可單獨指定擷取某個軟體（如 Chrome、Zoom、Teams）或全系統聲音，並支援匯出 SRT 字幕檔。',
     openBtn: '開啟即時字幕',
@@ -792,8 +792,9 @@ export default {
     expandHistory: '展開逐字稿歷史',
     collapseHistory: '收合為精簡字幕條',
     lockClickThrough: '鎖定滑鼠穿透（看影片點擊不擋畫面）',
-    lockedHint: '滑鼠穿透已鎖定（移到右側按鈕或按 Ctrl+Alt+L 可解鎖）',
+    lockedHint: '滑鼠穿透已鎖定（移到右上角按鈕或按 Ctrl+Alt+C 可解鎖）',
     unlockBtn: '解鎖互動',
+    jumpLatest: '↓ 回最新字幕',
     copyAll: '複製全部逐字稿',
     exportTxt: '匯出 .txt 逐字稿',
     exportSrt: '匯出 .srt 時間軸字幕',

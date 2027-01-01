@@ -107,9 +107,9 @@ class TrayManager {
         }
       },
       {
-        label: "即時輔助字幕 (Ctrl+Alt+L)",
+        label: "即時輔助字幕 (Ctrl+Alt+C)",
         click: () => {
-          try { this.windowManager?.showLiveCaptionsWindow?.({ focus: false }); } catch (e) { /* ignore */ }
+          try { this.windowManager?.showLiveCaptionsWindow?.({ focus: false, autoStart: true }); } catch (e) { /* ignore */ }
         },
       },
       {

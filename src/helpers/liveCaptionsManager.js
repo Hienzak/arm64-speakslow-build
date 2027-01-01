@@ -203,9 +203,9 @@ class LiveCaptionsManager {
       added.push(item);
     }
 
-    // 保留最多 800 句，避免數小時長會議撐爆記憶體
-    if (this.segments.length > 800) {
-      this.segments = this.segments.slice(this.segments.length - 800);
+    // 保留最多 2500 句（可涵蓋數小時長課程與會議回看）
+    if (this.segments.length > 2500) {
+      this.segments = this.segments.slice(this.segments.length - 2500);
     }
 
     this._broadcast("caption-update", {
@@ -552,14 +552,25 @@ class LiveCaptionsManager {
    */
   async pushDictationPreview(payload = {}) {
     if (!payload) return { success: false };
+    if (this._dictationAutoHideTimer) {
+      clearTimeout(this._dictationAutoHideTimer);
+      this._dictationAutoHideTimer = null;
+    }
     if (payload.active) {
-      await this.windowManager?.showLiveCaptionsWindow?.({ focus: false });
+      await this.windowManager?.showLiveCaptionsWindow?.({ focus: false, dictationOnly: true });
     }
     const win = this.windowManager?.liveCaptionsWindow;
     if (win && !win.isDestroyed()) {
       try {
         win.webContents.send("live-captions-dictation-preview", payload);
       } catch (_e) { /* ignore */ }
+    }
+    if (!payload.active) {
+      const delayMs = payload.finalized ? 1800 : 250;
+      this._dictationAutoHideTimer = setTimeout(() => {
+        this._dictationAutoHideTimer = null;
+        this.windowManager?.hideLiveCaptionsIfDictationOnly?.();
+      }, delayMs);
     }
     return { success: true };
   }

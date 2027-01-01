@@ -1,36 +1,51 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useTranslation } from '../i18n';
+import { formatTriggerLabel } from '../utils/triggerLabel.mjs';
 
 /**
- * 热键管理Hook
- * 处理全局快捷键功能，包括F2双击功能
+ * 熱鍵管理 Hook
+ * 即時追蹤使用者在設定頁選擇的錄音觸發鍵（typeless_trigger：預設／右 Ctrl／右 Alt／F8～F10），
+ * 並同步更新主視窗、迷你浮窗與提示文字。
  */
 export const useHotkey = () => {
   const { t } = useTranslation();
-  // 錄音熱鍵已統一為 TypeLess「右 Alt / 右 Ctrl」（單擊切換），由 TypelessManager 處理
-  const [hotkey, setHotkey] = useState('右 Alt / 右 Ctrl');
+  const [triggerId, setTriggerId] = useState('default');
   const [isRegistered, setIsRegistered] = useState(false);
-  const registeredHotkeyRef = useRef(null); // 跟踪已注册的热键
+  const registeredHotkeyRef = useRef(null);
 
-  // 錄音熱鍵已統一固定為「右 Alt」（TypeLess），不再從設定動態載入覆蓋顯示。
-  // （舊邏輯會抓「目前註冊的快捷鍵」，移除 toggle-recording 後會誤抓到 Escape 等）
+  useEffect(() => {
+    let mounted = true;
+    const loadTrigger = async () => {
+      try {
+        const saved = await window.electronAPI?.getSetting?.('typeless_trigger', 'default');
+        if (mounted && typeof saved === 'string' && saved.trim()) {
+          setTriggerId(saved.trim());
+        }
+      } catch (_e) { /* ignore */ }
+    };
+    loadTrigger();
 
-  // 移除F2双击相关的复杂逻辑，专注于传统热键
+    const offSetting = window.electronAPI?.onSettingChanged?.((data) => {
+      if (data?.key === 'typeless_trigger' && typeof data.value === 'string') {
+        setTriggerId(data.value.trim() || 'default');
+      }
+    });
 
-  // 注册传统热键 - 添加防重复注册机制
+    return () => {
+      mounted = false;
+      if (typeof offSetting === 'function') offSetting();
+    };
+  }, []);
+
   const registerHotkey = async (newHotkey) => {
     try {
-      // 防重复注册：如果已经注册了相同的热键，直接返回成功
       if (registeredHotkeyRef.current === newHotkey && isRegistered) {
-        console.log(`热键 ${newHotkey} 已注册，跳过重复注册`);
         return true;
       }
-
       if (window.electronAPI) {
         const result = await window.electronAPI.registerHotkey(newHotkey);
         if (result.success) {
           registeredHotkeyRef.current = newHotkey;
-          setHotkey(newHotkey);
           setIsRegistered(true);
           return true;
         }
@@ -44,11 +59,10 @@ export const useHotkey = () => {
     }
   };
 
-  // 注销传统热键
   const unregisterHotkey = async (hotkeyToUnregister) => {
     try {
       if (window.electronAPI) {
-        const result = await window.electronAPI.unregisterHotkey(hotkeyToUnregister || hotkey);
+        const result = await window.electronAPI.unregisterHotkey(hotkeyToUnregister || registeredHotkeyRef.current);
         if (result.success) {
           setIsRegistered(false);
         }
@@ -60,7 +74,6 @@ export const useHotkey = () => {
     }
   };
 
-  // 同步录音状态到主进程
   const syncRecordingState = useCallback(async (isRecording) => {
     try {
       if (window.electronAPI) {
@@ -73,24 +86,15 @@ export const useHotkey = () => {
     }
   }, []);
 
-  // 格式化热键显示
-  const formatHotkey = (hotkeyString) => {
-    return hotkeyString
-      .replace('CommandOrControl', navigator.platform.includes('Mac') ? '⌘' : 'Ctrl')
-      .replace('Shift', '⇧')
-      .replace('Alt', '⌥')
-      .replace('Space', t('settings.hotkeysTab.spaceKey'))
-      .replace('F2', 'F2')
-      .replace('+', ' + ');
-  };
+  const displayHotkey = formatTriggerLabel(triggerId, t);
 
   return {
-    // 已固定為中文鍵名（右 Alt / 右 Ctrl），直接顯示（不經過 Mac 取向的 formatHotkey）
-    hotkey: hotkey.includes('右') ? t('panel.hotkeyName') : formatHotkey(hotkey),
-    rawHotkey: hotkey,
+    hotkey: displayHotkey,
+    rawHotkey: triggerId,
+    triggerId,
     isRegistered,
     registerHotkey,
     unregisterHotkey,
-    syncRecordingState
+    syncRecordingState,
   };
 };
