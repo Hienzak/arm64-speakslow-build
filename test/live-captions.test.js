@@ -82,6 +82,11 @@ test("all three locale files maintain 100% identical translation keys including 
   assert.deepEqual(cnKeys, twKeys);
   assert.deepEqual(enKeys, twKeys);
   assert.ok(twKeys.includes("liveCaptions.sourceApp"));
+  assert.ok(twKeys.includes("liveCaptions.showHistory"));
+  assert.ok(twKeys.includes("liveCaptions.sensitivitySensitive"));
+  assert.ok(twKeys.includes("liveCaptions.filterFillersLabel"));
+  assert.ok(twKeys.includes("liveCaptions.copySelection"));
+  assert.ok(twKeys.includes("settings.asrLanguage"));
   assert.ok(twKeys.includes("settings.experimentalBadge"));
   assert.ok(twKeys.includes("settings.hotkeysTab.actions.toggleLiveCaptions.name"));
 });
@@ -150,15 +155,27 @@ test("LiveCaptionsManager coordinates dual sessions and applies Personal Vocabul
     targetPid: 0,
     targetAppName: "Teams",
     refineProfile: "sensevoice",
+    language: "zh",
+    sensitivity: "sensitive",
+    filterFillers: false,
   });
 
   assert.equal(startRes.success, true);
   assert.equal(startedSessions.length, 2);
+  assert.equal(startedSessions[0].language, "zh");
+  assert.equal(startedSessions[0].speechThreshold, 0.0045);
+  assert.equal(startedSessions[0].silenceThreshold, 0.0030);
+  assert.equal(startedSessions[0].filterFillers, false);
+  assert.equal(startedSessions[1].language, "zh");
+  assert.equal(startedSessions[1].filterFillers, false);
 
   await mgr.feedRendererAudio("loopback", Buffer.alloc(320).toString("base64"));
   await mgr.feedRendererAudio("mic", Buffer.alloc(320).toString("base64"));
 
   const st = mgr.getState();
+  assert.equal(st.language, "zh");
+  assert.equal(st.sensitivity, "sensitive");
+  assert.equal(st.filterFillers, false);
   assert.equal(st.segments.length, 2);
   assert.equal(st.segments[0].text, "郁文在會議上介紹台積電。");
   assert.equal(st.segments[0].source, "Teams");
@@ -167,6 +184,25 @@ test("LiveCaptionsManager coordinates dual sessions and applies Personal Vocabul
   await mgr.stop();
   assert.equal(endedSessions.length, 2);
   assert.ok(events.some((e) => e.payload.type === "caption-update"));
+});
+
+test("LiveCaptionsManager sensitivity presets map cleanly to backend thresholds", () => {
+  assert.deepEqual(LiveCaptionsManager.resolveSensitivityThresholds("sensitive"), {
+    key: "sensitive",
+    speechThreshold: 0.0045,
+    silenceThreshold: 0.0030,
+  });
+  assert.deepEqual(LiveCaptionsManager.resolveSensitivityThresholds("standard"), {
+    key: "standard",
+    speechThreshold: 0.0080,
+    silenceThreshold: 0.0052,
+  });
+  assert.deepEqual(LiveCaptionsManager.resolveSensitivityThresholds("strict"), {
+    key: "strict",
+    speechThreshold: 0.0140,
+    silenceThreshold: 0.0095,
+  });
+  assert.equal(LiveCaptionsManager.resolveSensitivityThresholds("unknown").key, "standard");
 });
 
 test("formatTriggerLabel returns exact user-configured dictation trigger name", async () => {

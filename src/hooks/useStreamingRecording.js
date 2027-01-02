@@ -128,14 +128,16 @@ export const useStreamingRecording = () => {
         setIsRecording(true);
       }
 
-      // 尊重使用者在設定頁選擇的指定麥克風（與標準錄音路徑一致）
+      // 尊重使用者在設定頁選擇的指定麥克風、模型與辨識語言（與標準錄音路徑一致）
       let savedDeviceId = 'default';
       let asrProfile = 'auto';
+      let asrLanguage = 'auto';
       if (window.electronAPI?.getSetting) {
         try {
           savedDeviceId = (await window.electronAPI.getSetting('mic_device_id', 'default')) || 'default';
           const prof = await window.electronAPI.getSetting('asr_profile', 'standard');
           asrProfile = prof === 'sensevoice' ? 'sensevoice' : 'auto';
+          asrLanguage = (await window.electronAPI.getSetting('asr_language', 'auto')) || 'auto';
         } catch (_e) { /* ignore */ }
       }
 
@@ -191,6 +193,7 @@ export const useStreamingRecording = () => {
           twoPass: true,
           allowVadOnly: true,
           refineProfile: asrProfile,
+          language: asrLanguage,
         });
         if (!startResult.success) {
           throw new Error(startResult.error || t('errors.cannotStartStreamingSession'));
@@ -275,8 +278,10 @@ export const useStreamingRecording = () => {
 
           const targetLang = await window.electronAPI.getSetting('language', 'zh-TW');
           const shouldConvert = await window.electronAPI.getSetting('convert_transcription', true);
+          const asrLang = (await window.electronAPI.getSetting('asr_language', 'auto')) || 'auto';
+          const isNonChineseAsr = ['en', 'ja', 'ko'].includes(asrLang);
 
-          if (shouldConvert && targetLang === 'zh-CN') {
+          if (shouldConvert && targetLang === 'zh-CN' && !isNonChineseAsr) {
             finalText = convertText(finalText, 'zh-CN');
           } else {
             try {

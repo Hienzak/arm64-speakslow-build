@@ -2,7 +2,7 @@
 
 > 語言：**繁體中文** ｜ [English](ARM64_PATCH_LOG.md)
 
-基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行（含即時輔助字幕、指定單一軟體抓音、個人詞庫與 x64 雙架構打包，目前到 `v1.0.41-arm64.10`），總共改了下面 17 個項目：
+基於 `Jeffrey0117/SpeakSlow v1.0.41`，為了讓 Windows ARM64 能乾淨打包並原生執行（含即時輔助字幕、指定單一軟體抓音、多語指定、個人詞庫與 x64 雙架構打包，目前到 `v1.0.41-arm64.12`），總共改了下面 19 個項目：
 
 | 編號 | 改動檔案 | 為什麼要改 | 實際做了什麼 |
 | :--- | :--- | :--- | :--- |
@@ -25,3 +25,4 @@
 | P17 | `native/wasapi_loopback_helper.cpp`<br>`scripts/{build-native-helper,build-backend}.mjs`<br>`sherpa_server.py`<br>`src/helpers/{liveCaptionsManager,sherpaManager,windowManager,hotkeyManager,tray,updateManager}.js`<br>`src/components/LiveCaptionsWindow.jsx`<br>`electron-builder.win-x64*.json`<br>`.github/workflows/build-windows-arm64.yml` | 舊串流每 250ms 亂拉音量且跳過靜音幀導致斷句壞掉、無句末精修也無獨立字幕浮窗；Electron 內建 Loopback 沒辦法只抓單一軟體聲音；需要在同一版同步打出 ARM64 與 x64 安裝包 | 用 Windows 11 WASAPI `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK` 實作原生 `wasapi_loopback_helper.exe`（可只抓指定單一軟體如 Chrome/Zoom/Teams 的聲音，也支援全系統音與雙軌會議模式）；升級 `sherpa_server.py` 為 Two-Pass 引擎（即時草稿＋句末 `SenseVoiceSmall`/`Paraformer` 與個人詞庫精修）；新增 Win11 風格置頂「即時輔助字幕」浮窗（`Ctrl+Alt+L`、滑鼠穿透鎖、TXT/SRT 匯出）及設定頁可取消勾選的路線 A 實驗核取方塊；CI 同步產出原生 `ARM64 (0xAA64)` 與 `x64 (0x8664)` 共 4 個安裝包 |
 
 | P18 | `text_processing.py`<br>`sherpa_server.py`<br>`src/components/{LiveCaptionsWindow,HotkeySettings,CheatSheet}.jsx`<br>`src/helpers/{windowManager,liveCaptionsManager,hotkeyManager,tray}.js`<br>`src/helpers/ipc/{liveCaptions,hotkeys}.js`<br>`src/hooks/useHotkey.js`<br>`src/utils/triggerLabel.mjs`<br>`src/App.jsx`<br>`preload.js` | 即時字幕短句擠在左側、滑鼠移開時控制列未自動隱藏（鎖定也不藏）、`Ctrl+Alt+L` 與 Win11 衝突且開啟還要再手動按開始、靜音底噪會幻聽「嗯」、英文辨識全大寫、路線 A 按鍵講話沒分流、主面板與迷你條觸發鍵文字寫死 | 精簡字幕條改流式排版隨視窗寬度自動重排並保留 200／2500 句歷史滾輪回看；主行程游標懸浮偵測實現無懸浮自動完全隱藏控制列（含鎖定模式）；預設熱鍵改 `Ctrl+Alt+C` 且開啟即自動開跑；加入 `normalize_english_case` 修正英文全大寫並過濾低能量單字幻聽「嗯」；修正路線 A 鍵盤觸發鍵分流與跨視窗同步顯示自訂觸發鍵 |
+| P19 | `native/wasapi_loopback_helper.cpp`<br>`sherpa_server.py`<br>`src/helpers/{sherpaManager,liveCaptionsManager}.js`<br>`src/helpers/ipc/transcription.js`<br>`preload.js`<br>`src/hooks/{useRecording,useStreamingRecording}.js`<br>`src/components/LiveCaptionsWindow.jsx`<br>`src/settings.jsx`<br>`src/i18n/{zh-TW,zh-CN,en}.js` | Discord 壓縮語音與小聲人聲易因前後靜音稀釋 RMS 被丟棄、Krisp 降噪與 Zipformer 6 秒上限導致句中亂切、`eCommunications` 語音裝置漏偵測；離線與字幕缺指定語言切換；字幕區缺歷史開關、字體只有三檔且無法選取複製、「回最新字幕」沒常駐、收音靈敏度與語氣詞過濾缺手動控制 | `wasapi_loopback_helper.cpp` 同時掃描 `eMultimedia` 與 `eCommunications` 端點；`sherpa_server.py` 改用會話獨立 Silero VAD 裁切前後靜音、`active_rms` 有效幀計算與溫和響度正規化、精確 `0.35s` `pre_roll`、動態自適應停頓斷句與長句谷底切分延續尾音；新增多語指定（`auto/zh/en/ja/ko/yue`，日韓跳過中文簡轉繁與標點）套用於語音輸入與即時字幕；字幕條新增語系快選、「顯示歷史」勾選框、12px–36px 像素字級微調、文字選取複製（Ctrl+C／右鍵／浮動鈕）、常駐「↓ 回最新字幕」鈕，及收音靈敏度三檔與語氣詞過濾開關 |

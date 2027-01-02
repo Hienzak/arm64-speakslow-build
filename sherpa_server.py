@@ -258,12 +258,15 @@ def add_punctuation(text):
 
 
 class SherpaServer:
+    _SUPPORTED_SENSEVOICE_LANGS = ("auto", "zh", "en", "ja", "ko", "yue")
+
     def __init__(self, model_dir=None):
         self.recognizer = None  # 離線辨識器 (Paraformer)
         self.streaming_recognizer = None  # 串流辨識器 (Zipformer)
-        self.vad = None  # Silero VAD 模型
+        self.vad = None  # Silero VAD 模型（離線與 precog 專用）
         self.whisper_recognizer = None  # Whisper small（精準/重辨救援，延遲載入）
-        self._sensevoice_recognizer = None  # SenseVoiceSmall（中英雙語，延遲載入）
+        self._sensevoice_recognizer = None  # 相容指標：指向最近使用的 SenseVoice 實例
+        self._sensevoice_recognizers = {}   # language -> OfflineRecognizer（最多快取 2 個語系，控管記憶體）
         self.punc_model = None  # sherpa-onnx ct-transformer 標點模型
         self.initialized = False
         self.streaming_initialized = False
@@ -581,11 +584,61 @@ class SherpaServer:
         logger.info(f"快速模型（paraformer-small）載入完成，耗時 {_t.time()-t0:.2f}s")
         return self._fast_recognizer
 
-    def _get_sensevoice_recognizer(self):
-        """中英雙語模式：SenseVoiceSmall int8（~158MB 壓縮檔，內建標點與 ITN）。
+    @classmethod
+    def _normalize_asr_language(cls, lang):
+        """將前端傳來的辨識語言代碼正規化為 SenseVoice 支援的代碼（auto/zh/en/ja/ko/yue）。"""
+        val = (lang or "auto").strip().lower()
+        if val in ("zh-tw", "zh-cn", "zh-hant", "zh-hans", "zh", "chinese"):
+            return "zh"
+        if val in ("en-us", "en-gb", "en", "english"):
+            return "en"
+        if val in ("ja-jp", "ja", "jp", "japanese"):
+            return "ja"
+        if val in ("ko-kr", "ko", "kr", "korean"):
+            return "ko"
+        if val in ("yue", "zh-hk", "cantonese"):
+            return "yue"
+        return "auto"
+
+    def _create_session_vad(self):
+        """建立串流／即時字幕會話專用的 Silero VAD 實例，與 precog／離線 self.vad 完全隔離。"""
+        try:
+            import sherpa_onnx
+
+            vad_model_path = self._resolve_model_file("silero_vad.onnx")
+            if not os.path.exists(vad_model_path):
+                return None
+
+            vad_config = sherpa_onnx.VadModelConfig()
+            vad_config.silero_vad.model = vad_model_path
+            # 略低於離線 0.40，確保 Discord 壓縮語音或低音量對話也能穩定檢出人聲
+            vad_config.silero_vad.threshold = 0.32
+            vad_config.silero_vad.min_silence_duration = 0.25
+            vad_config.silero_vad.min_speech_duration = 0.14
+            vad_config.silero_vad.max_speech_duration = 15.0
+            vad_config.silero_vad.window_size = 512
+            vad_config.sample_rate = 16000
+            vad_config.num_threads = 1
+
+            return sherpa_onnx.VoiceActivityDetector(vad_config, buffer_size_in_seconds=30)
+        except Exception as e:
+            logger.debug(f"建立會話專用 Silero VAD 失敗，略過: {e}")
+            return None
+
+    def _get_sensevoice_recognizer(self, language="auto"):
+        """多語模式：SenseVoiceSmall int8（~158MB 壓縮檔，內建標點與 ITN）。
+        支援指定 language（auto / zh / en / ja / ko / yue），最多同時快取 2 個語系實例控管記憶體。
         延遲載入；模型未就緒時丟例外，呼叫端自動退回標準 Paraformer。"""
-        if getattr(self, "_sensevoice_recognizer", None) is not None:
-            return self._sensevoice_recognizer
+        lang = self._normalize_asr_language(language)
+        cache = getattr(self, "_sensevoice_recognizers", None)
+        if cache is None:
+            cache = {}
+            self._sensevoice_recognizers = cache
+
+        if lang in cache and cache[lang] is not None:
+            self._sensevoice_recognizer = cache[lang]
+            return cache[lang]
+
         import sherpa_onnx
         mdir = self._resolve_model_subdir(
             "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
@@ -597,38 +650,46 @@ class SherpaServer:
             raise RuntimeError(
                 "SenseVoice 模型未安裝（sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09）"
             )
+
+        # 控制快取上限：超過 2 個語系時先釋放最舊的一個，避免長期切換語系造成記憶體膨脹
+        while len(cache) >= 2:
+            oldest_lang = next(iter(cache))
+            del cache[oldest_lang]
+
         import time as _t
         t0 = _t.time()
         try:
-            self._sensevoice_recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=model_path,
                 tokens=tokens_path,
                 num_threads=self.num_threads,
                 sample_rate=16000,
                 feature_dim=80,
-                language="auto",
+                language=lang,
                 use_itn=True,
                 provider=self.provider,
             )
         except Exception as e:
             if self.provider != "cpu":
                 logger.warning(f"SenseVoice 使用 provider={self.provider} 失敗，自動退回 cpu: {e}")
-                self._sensevoice_recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                     model=model_path,
                     tokens=tokens_path,
                     num_threads=self.num_threads,
                     sample_rate=16000,
                     feature_dim=80,
-                    language="auto",
+                    language=lang,
                     use_itn=True,
                     provider="cpu",
                 )
             else:
                 raise
+        cache[lang] = rec
+        self._sensevoice_recognizer = rec
         logger.info(
-            f"SenseVoiceSmall 模型載入完成，耗時 {_t.time()-t0:.2f}s (language=auto, use_itn=True)"
+            f"SenseVoiceSmall 模型載入完成，耗時 {_t.time()-t0:.2f}s (language={lang}, use_itn=True)"
         )
-        return self._sensevoice_recognizer
+        return rec
 
     def _get_whisper_recognizer(self):
         """延遲載入 Whisper small（精準模式 / 重辨救援用）。首次呼叫才載入。"""
@@ -653,27 +714,55 @@ class SherpaServer:
         logger.info("Whisper 模型載入完成")
         return self.whisper_recognizer
 
-    def _vad_segment_list(self, samples):
+    def _vad_segment_list(self, samples, vad_instance=None):
         """用 VAD 把音訊切成多段語音（每段 ≤ max_speech_duration），
         回傳 list of np.float32 array；無 VAD / 失敗回 None。"""
-        if self.vad is None:
+        vad_obj = vad_instance if vad_instance is not None else self.vad
+        if vad_obj is None:
             return None
         try:
-            self.vad.reset()
+            vad_obj.reset()
             window_size = 512
             for i in range(0, len(samples), window_size):
                 chunk = samples[i:i + window_size]
                 if len(chunk) < window_size:
                     chunk = np.pad(chunk, (0, window_size - len(chunk)), 'constant')
-                self.vad.accept_waveform(chunk)
-            self.vad.flush()
+                vad_obj.accept_waveform(chunk)
+            vad_obj.flush()
             segs = []
-            while not self.vad.empty():
-                segs.append(np.array(self.vad.front.samples, dtype=np.float32))
-                self.vad.pop()
+            while not vad_obj.empty():
+                segs.append(np.array(vad_obj.front.samples, dtype=np.float32))
+                vad_obj.pop()
             return segs if segs else None
         except Exception as e:
             logger.warning(f"VAD 分段失敗: {e}")
+            return None
+
+    def _vad_segments_with_bounds(self, samples, vad_instance=None):
+        """回傳 [(np.float32, start_sample, end_sample)]，供 Pass-2 裁切掉前後多餘靜音再解碼。"""
+        vad_obj = vad_instance if vad_instance is not None else self.vad
+        if vad_obj is None:
+            return None
+        try:
+            vad_obj.reset()
+            window_size = 512
+            for i in range(0, len(samples), window_size):
+                chunk = samples[i:i + window_size]
+                if len(chunk) < window_size:
+                    chunk = np.pad(chunk, (0, window_size - len(chunk)), 'constant')
+                vad_obj.accept_waveform(chunk)
+            vad_obj.flush()
+            segs = []
+            while not vad_obj.empty():
+                front = vad_obj.front
+                arr = np.array(front.samples, dtype=np.float32)
+                start = int(getattr(front, "start", 0) or 0)
+                end = min(len(samples), start + len(arr))
+                segs.append((arr, start, end))
+                vad_obj.pop()
+            return segs if segs else None
+        except Exception as e:
+            logger.warning(f"VAD 邊界分段失敗: {e}")
             return None
 
     def _vad_segments_timed(self, samples, rate=16000):
@@ -710,24 +799,25 @@ class SherpaServer:
     # 按停止時只剩尾段要算 → 長講的停止延遲從「整段成本」變「尾段成本」。
     # 精度零損失（同模型、同 VAD 切段邏輯，等同既有的長音訊分段路徑）。
 
-    def precog_start(self, profile="standard"):
+    def precog_start(self, profile="standard", language="auto"):
         if self.vad is None or self.recognizer is None:
             return {"success": False, "error": "VAD/辨識器未就緒"}
         import threading
         import queue as _queue
 
-        # worker 使用與正式辨識相同的模型（快速 / SenseVoice 對應各自模型）
+        asr_lang = self._normalize_asr_language(language)
+        # worker 使用與正式辨識相同的模型（指定非中文語系或 SenseVoice 時自動選 SenseVoice）
         rec = self.recognizer
-        if profile == "fast":
+        if profile == "sensevoice" or asr_lang in ("en", "ja", "ko", "yue"):
+            try:
+                rec = self._get_sensevoice_recognizer(language=asr_lang)
+            except Exception as e:
+                logger.warning(f"precog SenseVoice 模型不可用，改用標準: {e}")
+        elif profile == "fast":
             try:
                 rec = self._get_fast_recognizer()
             except Exception as e:
                 logger.warning(f"precog 快速模型不可用，改用標準: {e}")
-        elif profile == "sensevoice":
-            try:
-                rec = self._get_sensevoice_recognizer()
-            except Exception as e:
-                logger.warning(f"precog SenseVoice 模型不可用，改用標準: {e}")
 
         self.precog_abort()  # 清掉殘留會話
         self.vad.reset()
@@ -1107,11 +1197,12 @@ class SherpaServer:
                 "sample_rate": 16000,
                 "feature_dim": 80,
                 "decoding_method": decoding_method,
-                # 快速 endpoint 檢測設定（速度優先）
+                # 放寬 Zipformer endpoint 門檻，避免 Discord Krisp 降噪切斷氣音或短頓時在句中硬切；
+                # 實際斷句交由 stream_feed 的動態停頓偵測與低能量谷底切分控制。
                 "enable_endpoint_detection": True,
-                "rule1_min_trailing_silence": 1.0,   # 長靜音後結束
-                "rule2_min_trailing_silence": 0.5,   # 短靜音後結束
-                "rule3_min_utterance_length": 6,     # 最小句子長度
+                "rule1_min_trailing_silence": 1.8,   # 長靜音後結束
+                "rule2_min_trailing_silence": 1.1,   # 短靜音後結束（避免對話中換氣被切段）
+                "rule3_min_utterance_length": 18.0,  # 避免連續講 6 秒就被硬腰斬
             }
 
             # 如果有熱詞，加入熱詞相關參數
@@ -1175,18 +1266,20 @@ class SherpaServer:
             return f"{existing} {piece}"
         return existing + piece
 
-    def _resolve_pass2_recognizer(self, refine_profile="auto"):
+    def _resolve_pass2_recognizer(self, refine_profile="auto", language="auto"):
         """取得 Two-Pass 第二階段精修用的離線辨識器。
-        預設 auto 優先使用 SenseVoiceSmall（中英日韓粵多語＋內建標點），未下載時自動退回 Paraformer。"""
+        指定特定外語（en/ja/ko/yue）或 auto/sensevoice 時優先使用對應語系的 SenseVoiceSmall，
+        未下載時自動退回 Paraformer。"""
         profile = (refine_profile or "auto").strip().lower()
-        if profile in ("auto", "sensevoice"):
+        lang = self._normalize_asr_language(language)
+        if lang in ("en", "ja", "ko", "yue") or profile in ("auto", "sensevoice"):
             try:
-                rec = self._get_sensevoice_recognizer()
+                rec = self._get_sensevoice_recognizer(language=lang)
                 return rec, "sensevoice", True
             except Exception as e:
-                if profile == "sensevoice":
-                    logger.debug(f"Two-Pass SenseVoice 未就緒，退回 Paraformer: {e}")
-        if profile == "fast":
+                if profile == "sensevoice" or lang in ("en", "ja", "ko", "yue"):
+                    logger.debug(f"Two-Pass SenseVoice(lang={lang}) 未就緒，退回 Paraformer: {e}")
+        if profile == "fast" and lang in ("auto", "zh"):
             try:
                 rec = self._get_fast_recognizer()
                 return rec, "paraformer-small", False
@@ -1196,13 +1289,29 @@ class SherpaServer:
             return self.recognizer, "paraformer", False
         return None, "none", False
 
-    def _finalize_pass2_text(self, raw_text, has_builtin_punct=False):
-        """對 Two-Pass 第二階段的單句原始結果套用標點、繁體轉換與個人詞庫保護。"""
+    def _finalize_pass2_text(self, raw_text, has_builtin_punct=False, language="auto"):
+        """對 Two-Pass 第二階段的單句原始結果依指定語言套用對應後處理。
+        - ja / ko：保留原文與模型內建標點，不套用中文簡轉繁／中文標點規則／中文拼音詞庫，避免毀損日文漢字或韓文。
+        - en：套用英文標點與大小寫修復，加上使用者英文詞庫（如 FastAPI），不跑中文簡轉繁。
+        - auto / zh / yue：套用完整繁體中文標點、個人詞庫與台灣模糊音校正。"""
         if not raw_text or not raw_text.strip():
             return ""
+        lang = self._normalize_asr_language(language)
+        text = raw_text.strip()
+
+        if lang in ("ja", "ko"):
+            return " ".join(text.splitlines()).strip()
+
         user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
+        if lang == "en":
+            line = localize_english_punct(text)
+            line = normalize_english_case(line)
+            if user_hotwords:
+                line = apply_offline_hotwords(line, user_hotwords, score=self.hotwords_score)
+            return line.replace("\n", " ").strip()
+
         extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
-        cleaned = clean_transcript(raw_text.strip(), extra_valid_redup=extra_redups)
+        cleaned = clean_transcript(text, extra_valid_redup=extra_redups)
         if not cleaned:
             return ""
         puncted = cleaned if has_builtin_punct else self._add_punctuation(cleaned)
@@ -1221,101 +1330,197 @@ class SherpaServer:
         line = apply_emoji(line)
         return line.replace("\n", " ").strip()
 
-    def _refine_utterance_pass2(self, seg_samples, refine_profile="auto", fallback_draft=""):
+    @staticmethod
+    def _compute_active_rms(samples, frame_len=320, floor_rms=0.0035):
+        """以 20ms 視窗計算有效語音幀的 RMS 與有效時長，避免前後 pre-roll 與句尾靜音稀釋音量判斷。"""
+        if samples is None or len(samples) == 0:
+            return 0.0, 0.0
+        n_frames = len(samples) // frame_len
+        if n_frames <= 0:
+            return float(np.sqrt(np.mean(samples * samples))), len(samples) / 16000.0
+        frames = samples[: n_frames * frame_len].reshape(n_frames, frame_len)
+        frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+        active_mask = frame_rms >= floor_rms
+        active_sec = float(np.sum(active_mask)) * (frame_len / 16000.0)
+        if np.any(active_mask):
+            active_rms = float(np.sqrt(np.mean(frame_rms[active_mask] ** 2)))
+        else:
+            active_rms = float(np.max(frame_rms))
+        return active_rms, active_sec
+
+    @staticmethod
+    def _push_pre_roll(session, samples, max_samples=5600):
+        """以精確樣本數（預設 0.35s = 5600 samples）維護 pre-roll，避免按塊數算造成靜音過長。"""
+        if samples is None or len(samples) == 0:
+            return
+        buf = session["pre_roll"]
+        buf.append(samples)
+        total = sum(len(c) for c in buf)
+        while total > max_samples and buf:
+            overflow = total - max_samples
+            head = buf[0]
+            if len(head) <= overflow:
+                buf.pop(0)
+                total -= len(head)
+            else:
+                buf[0] = head[overflow:]
+                total -= overflow
+
+    @staticmethod
+    def _find_valley_split_index(full_seg, search_tail_sec=2.8, min_tail_sec=0.35):
+        """在連續講話觸頂時，於尾段尋找最低能量谷底（字詞間隙）作為切分點，避免在單字正中間硬切。"""
+        total_len = len(full_seg)
+        tail_samples = min(int(16000 * search_tail_sec), total_len // 2)
+        min_tail = int(16000 * min_tail_sec)
+        if tail_samples <= min_tail + 640:
+            return total_len
+        start = max(int(16000 * 3.0), total_len - tail_samples)
+        end = total_len - min_tail
+        if end <= start + 640:
+            return total_len
+
+        win = 640   # 40ms
+        hop = 320   # 20ms
+        best_idx = end
+        best_rms = float("inf")
+        for pos in range(start, end - win, hop):
+            seg = full_seg[pos : pos + win]
+            rms = float(np.sqrt(np.mean(seg * seg)))
+            if rms < best_rms:
+                best_rms = rms
+                best_idx = pos + (win // 2)
+        return best_idx
+
+    def _refine_utterance_pass2(
+        self,
+        seg_samples,
+        refine_profile="auto",
+        fallback_draft="",
+        language="auto",
+        filter_fillers=True,
+        session_vad=None,
+        pass1_available=True,
+    ):
         """對剛結束的一句完整原始 PCM 執行第二階段高精準離線辨識（SenseVoiceSmall / Paraformer）。"""
-        if seg_samples is None or len(seg_samples) < int(16000 * 0.22):
+        if seg_samples is None or len(seg_samples) < int(16000 * 0.20):
             return "", "too_short"
 
+        lang = self._normalize_asr_language(language)
         max_val = float(np.max(np.abs(seg_samples)))
-        seg_rms = float(np.sqrt(np.mean(seg_samples * seg_samples)))
-        if max_val < 0.008 or seg_rms < 0.0042:
+        active_rms, active_sec = self._compute_active_rms(seg_samples)
+        if max_val < 0.006 or active_rms < 0.0040 or active_sec < 0.14:
             return "", "silence"
 
-        # 測試注入鉤子（供單元測試在不載入 ONNX 權重時驗證 Two-Pass 切句與精修管線）
+        # 測試注入鉤子（供單元測試在不載入 ONNX 權重時驗證 Two-Pass 切句、語系與靈敏度管線）
         custom_fn = getattr(self, "_pass2_transcribe_fn", None)
         if callable(custom_fn):
-            raw_out, engine_name, has_punct = custom_fn(seg_samples, refine_profile)
-            final_line = self._finalize_pass2_text(raw_out, has_builtin_punct=has_punct)
-            if is_filler_hallucination(final_line) and (seg_rms < 0.025 or not (fallback_draft or "").strip()):
-                return "", "filler_filtered"
+            try:
+                raw_out, engine_name, has_punct = custom_fn(seg_samples, refine_profile, lang)
+            except TypeError:
+                raw_out, engine_name, has_punct = custom_fn(seg_samples, refine_profile)
+            final_line = self._finalize_pass2_text(raw_out, has_builtin_punct=has_punct, language=lang)
+            if filter_fillers and is_filler_hallucination(final_line):
+                has_draft = bool((fallback_draft or "").strip()) and not is_filler_hallucination(fallback_draft)
+                if not has_draft and active_rms < 0.032:
+                    return "", "filler_filtered"
             return final_line, engine_name
 
         if not self.initialized:
             init_res = self.initialize()
             if not init_res.get("success"):
-                return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
+                return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False, language=lang), "pass1_fallback"
 
-        # 防幻聽閘門：僅在 precog 未使用共用 self.vad 時，確認該段確實含足夠長度的人聲
+        # 會話獨立 Silero VAD 閘門 + 前後靜音裁切：
+        # 1. 不與離線 precog 共用 self.vad，杜絕狀態衝突
+        # 2. 實際把前後多餘的 pre-roll / 停頓靜音裁掉（各留 80ms 緩衝）再餵給 SenseVoice，大幅降低幻聽並提升 Discord 準確度
         precog_state = getattr(self, "precog", None)
         precog_busy = bool(precog_state and precog_state.get("active"))
+        vad_obj = session_vad if session_vad is not None else (self.vad if not precog_busy else None)
         vad_speech_sec = None
-        if self.vad is not None and not precog_busy:
-            vad_segs = self._vad_segment_list(seg_samples)
-            if not vad_segs:
+        work_samples = seg_samples
+
+        if vad_obj is not None:
+            vad_timed = self._vad_segments_with_bounds(seg_samples, vad_instance=vad_obj)
+            if not vad_timed:
                 logger.debug("[Two-Pass] Silero VAD 判定該段無語音，略過解碼防幻聽")
                 return "", "vad_filtered"
-            vad_speech_sec = sum(len(s) for s in vad_segs) / 16000.0
-            if vad_speech_sec < 0.22:
+            vad_speech_sec = sum(len(s) for s, _, _ in vad_timed) / 16000.0
+            if vad_speech_sec < 0.18:
                 logger.debug(f"[Two-Pass] Silero VAD 有效語音過短 ({vad_speech_sec:.2f}s)，略過解碼防幻聽")
                 return "", "vad_too_short"
+            pad = 1280  # 80ms @ 16kHz
+            trim_start = max(0, vad_timed[0][1] - pad)
+            trim_end = min(len(seg_samples), vad_timed[-1][2] + pad)
+            if trim_end - trim_start >= int(16000 * 0.18):
+                work_samples = seg_samples[trim_start:trim_end]
+                active_rms, _ = self._compute_active_rms(work_samples)
 
-        # 溫和音量正規化（只對確實有訊號的句子微調，不放大微弱底噪以免 SenseVoice 幻聽「嗯」）
-        work_samples = seg_samples
-        if 0.012 < max_val < 0.12:
-            gain = min(0.35 / max_val, 2.2)
-            work_samples = np.clip(seg_samples * gain, -1.0, 1.0).astype(np.float32)
+        # 溫和 RMS 響度正規化（修正 Discord 隊友小聲或影片音量偏低的問題）：
+        # 只對已通過能量門檻與 VAD 的有效人聲做響度推升，目標 RMS 0.075、最大增益 3.2x 且防止削波。
+        work_peak = float(np.max(np.abs(work_samples))) if len(work_samples) > 0 else 0.0
+        if 0.0045 <= active_rms < 0.075 and work_peak > 0.0:
+            gain = min(0.075 / active_rms, 3.2, 0.85 / work_peak)
+            if gain > 1.05:
+                work_samples = np.clip(work_samples * gain, -0.98, 0.98).astype(np.float32)
 
-        rec, engine_name, has_builtin_punct = self._resolve_pass2_recognizer(refine_profile)
+        rec, engine_name, has_builtin_punct = self._resolve_pass2_recognizer(refine_profile, language=lang)
         if rec is None:
-            return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
+            return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False, language=lang), "pass1_fallback"
 
         try:
             raw_text = self._transcribe_samples(work_samples, 16000, rec)
             if not raw_text and fallback_draft:
-                final_line = self._finalize_pass2_text(fallback_draft, has_builtin_punct=False)
+                final_line = self._finalize_pass2_text(fallback_draft, has_builtin_punct=False, language=lang)
                 engine_name = "pass1_fallback"
             else:
-                final_line = self._finalize_pass2_text(raw_text, has_builtin_punct=has_builtin_punct)
+                final_line = self._finalize_pass2_text(raw_text, has_builtin_punct=has_builtin_punct, language=lang)
 
-            # 抑制無聲／底噪下 SenseVoice 或 Paraformer 腦補出的單字語氣詞（「嗯」「啊」「哦」等）
-            if is_filler_hallucination(final_line):
+            # 可開關的單字語氣詞防幻聽過濾（預設開啟，使用者可在字幕設定中手動關閉）
+            # 修正輕量版無草稿模型時的誤傷：只有「有效人聲能量偏低 (<0.032) 且無草稿支撐」才過濾，大聲講「嗯」會保留。
+            if filter_fillers and is_filler_hallucination(final_line):
                 has_draft = bool((fallback_draft or "").strip()) and not is_filler_hallucination(fallback_draft)
-                short_speech = (vad_speech_sec is not None and vad_speech_sec < 0.65) or (len(seg_samples) < int(16000 * 1.2))
-                if not has_draft and (seg_rms < 0.025 or short_speech):
-                    logger.debug(f"[Two-Pass] 過濾疑似底噪單字幻聽: '{final_line}' (rms={seg_rms:.4f})")
+                if not has_draft and active_rms < 0.032:
+                    logger.debug(
+                        f"[Two-Pass] 過濾疑似底噪單字幻聽: '{final_line}' (active_rms={active_rms:.4f}, pass1={pass1_available})"
+                    )
                     return "", "filler_filtered"
             return final_line, engine_name
         except Exception as e:
             logger.warning(f"[Two-Pass] 第二階段精修失敗，退回第一階段草稿: {e}")
-            return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False), "pass1_fallback"
+            return self._finalize_pass2_text(fallback_draft, has_builtin_punct=False, language=lang), "pass1_fallback"
 
     def stream_init(self, session_id, options=None):
         """初始化串流／Two-Pass 即時字幕會話。
         支援：
           - 完整 Two-Pass（Pass 1 Zipformer 即時草稿 + Pass 2 SenseVoice/Paraformer 句末精修）
-          - 無串流模型後備（allow_vad_only=True 時，即使未下載 70MB Zipformer 也能直接用 VAD + Pass 2 出字幕）"""
-        from collections import deque
+          - 無串流模型後備（allow_vad_only=True 時，即使未下載 70MB Zipformer 也能直接用 VAD + Pass 2 出字幕）
+          - 指定辨識語言（auto/zh/en/ja/ko/yue）、收音靈敏度門檻、語氣詞過濾開關"""
         import time as _time
 
         options = options or {}
         allow_vad_only = options.get("allow_vad_only", True)
         two_pass = options.get("two_pass", True)
+        language = self._normalize_asr_language(options.get("language", "auto"))
+        filter_fillers = bool(options.get("filter_fillers", True))
 
         pass1_available = False
         init_error = None
-        if not self.streaming_initialized:
-            init_result = self.initialize_streaming()
-            if init_result.get("success"):
-                pass1_available = True
+        # Zipformer 為中英雙語草稿模型；當使用者明確選定日/韓/粵語時不強開中文草稿以免畫面先閃出錯誤中文字
+        use_pass1_for_lang = language in ("auto", "zh", "en")
+        if use_pass1_for_lang:
+            if not self.streaming_initialized:
+                init_result = self.initialize_streaming()
+                if init_result.get("success"):
+                    pass1_available = True
+                else:
+                    init_error = init_result
+                    if not allow_vad_only:
+                        return init_result
+                    logger.info(
+                        f"[Two-Pass] 串流草稿模型未就緒，改以 VAD + 離線精修模式啟動會話 ({init_result.get('error')})"
+                    )
             else:
-                init_error = init_result
-                if not allow_vad_only:
-                    return init_result
-                logger.info(
-                    f"[Two-Pass] 串流草稿模型未就緒，改以 VAD + 離線精修模式啟動會話 ({init_result.get('error')})"
-                )
-        else:
-            pass1_available = self.streaming_recognizer is not None
+                pass1_available = self.streaming_recognizer is not None
 
         try:
             stream = (
@@ -1323,17 +1528,21 @@ class SherpaServer:
                 if (pass1_available and self.streaming_recognizer is not None)
                 else None
             )
+            explicit_pause = options.get("pause_sec")
             self.streaming_sessions[session_id] = {
                 "stream": stream,
+                "vad": self._create_session_vad(),
                 "pass1_available": bool(stream is not None),
                 "two_pass": bool(two_pass),
                 "refine_profile": options.get("refine_profile", "auto"),
+                "language": language,
+                "filter_fillers": filter_fillers,
                 "source_label": options.get("source_label", ""),
-                "pause_sec": max(0.25, float(options.get("pause_sec", 0.55))),
+                "pause_sec": max(0.25, float(explicit_pause)) if explicit_pause is not None else None,
                 "max_segment_sec": max(4.0, float(options.get("max_segment_sec", 10.0))),
-                "speech_threshold": max(0.0030, float(options.get("speech_threshold", 0.0085))),
-                "silence_threshold": max(0.0020, float(options.get("silence_threshold", 0.0055))),
-                "pre_roll": deque(maxlen=4),  # 保留最近約 0.4s 音訊，避免起音子音被切掉
+                "speech_threshold": max(0.0020, float(options.get("speech_threshold", 0.0080))),
+                "silence_threshold": max(0.0015, float(options.get("silence_threshold", 0.0052))),
+                "pre_roll": [],  # 以樣本數上限 0.35s (5600 samples) 管理
                 "in_utterance": False,
                 "utterance_chunks": [],
                 "utterance_start_sample": 0,
@@ -1348,15 +1557,22 @@ class SherpaServer:
                 "start_time": _time.time(),
             }
 
-            _, pass2_engine, _ = self._resolve_pass2_recognizer(options.get("refine_profile", "auto"))
+            _, pass2_engine, _ = self._resolve_pass2_recognizer(
+                options.get("refine_profile", "auto"),
+                language=language,
+            )
             logger.info(
-                f"串流會話已創建: {session_id} (two_pass={two_pass}, pass1={stream is not None}, pass2={pass2_engine})"
+                f"串流會話已創建: {session_id} (two_pass={two_pass}, lang={language}, "
+                f"pass1={stream is not None}, pass2={pass2_engine}, "
+                f"speech_th={self.streaming_sessions[session_id]['speech_threshold']:.4f}, "
+                f"filter_fillers={filter_fillers})"
             )
             return {
                 "success": True,
                 "session_id": session_id,
                 "pass1_available": bool(stream is not None),
                 "pass2_engine": pass2_engine,
+                "language": language,
                 "pass1_notice": init_error.get("error") if init_error else None,
                 "message": "串流會話已初始化",
             }
@@ -1381,42 +1597,60 @@ class SherpaServer:
             return result.text.strip() if result.text else ""
         return str(result).strip() if result else ""
 
-    def _commit_current_utterance(self, session, raw_draft=""):
-        """將目前累積的語音句送入 Pass-2 精修（或 Pass-1 標點定稿），寫入會話歷史並重置當前句狀態。"""
+    def _commit_current_utterance(self, session, raw_draft="", valley_split=False):
+        """將目前累積的語音句送入 Pass-2 精修（或 Pass-1 標點定稿），寫入會話歷史。
+        若 valley_split=True（長句連續不換氣觸頂），會在尾段低能量谷底切分並把殘餘尾音
+        無縫延續到下一句緩衝，避免切斷最後一個字。"""
         committed = []
         stream = session.get("stream")
         chunks = session.get("utterance_chunks") or []
+        tail_carry = None
+        carry_start_sample = 0
 
         if chunks:
-            seg_samples = np.concatenate(chunks).astype(np.float32, copy=False)
+            full_seg = np.concatenate(chunks).astype(np.float32, copy=False)
+            seg_samples = full_seg
+            if valley_split and len(full_seg) > int(16000 * 4.0):
+                split_idx = self._find_valley_split_index(full_seg)
+                if 0 < split_idx < len(full_seg):
+                    seg_samples = full_seg[:split_idx]
+                    tail_carry = full_seg[split_idx:]
+                    carry_start_sample = session.get("utterance_start_sample", 0) + split_idx
+
             start_sec = session.get("utterance_start_sample", 0) / 16000.0
             end_sec = (session.get("utterance_start_sample", 0) + len(seg_samples)) / 16000.0
+            lang = session.get("language", "auto")
 
             if session.get("two_pass", True):
                 final_line, engine_used = self._refine_utterance_pass2(
                     seg_samples,
                     refine_profile=session.get("refine_profile", "auto"),
                     fallback_draft=raw_draft,
+                    language=lang,
+                    filter_fillers=session.get("filter_fillers", True),
+                    session_vad=session.get("vad"),
+                    pass1_available=session.get("pass1_available", False),
                 )
             else:
-                final_line = self._finalize_pass2_text(raw_draft, has_builtin_punct=False)
+                final_line = self._finalize_pass2_text(raw_draft, has_builtin_punct=False, language=lang)
                 engine_used = "zipformer-1pass"
 
             if final_line:
                 seg_item = {
                     "index": len(session["segments"]),
                     "text": final_line,
-                    "draft": to_traditional(raw_draft) if raw_draft else "",
+                    "draft": (to_traditional(raw_draft) if lang in ("auto", "zh", "yue") else raw_draft) if raw_draft else "",
                     "start": round(start_sec, 2),
                     "end": round(max(start_sec + 0.1, end_sec), 2),
                     "engine": engine_used,
+                    "language": lang,
                     "source": session.get("source_label", ""),
                 }
                 session["segments"].append(seg_item)
                 committed.append(seg_item)
                 session["text_buffer"] = self._smart_append_text(session["text_buffer"], final_line)
                 logger.info(
-                    f"[Two-Pass 定稿] #{seg_item['index']} ({seg_item['start']:.1f}s-{seg_item['end']:.1f}s, {engine_used}): {final_line}"
+                    f"[Two-Pass 定稿] #{seg_item['index']} ({seg_item['start']:.1f}s-{seg_item['end']:.1f}s, {engine_used}/{lang}): {final_line}"
                 )
 
         if stream is not None and self.streaming_recognizer is not None:
@@ -1425,13 +1659,29 @@ class SherpaServer:
             except Exception:
                 pass
 
-        session["in_utterance"] = False
-        session["utterance_chunks"] = []
-        session["utterance_samples"] = 0
-        session["utterance_speech_samples"] = 0
-        session["trailing_silence_samples"] = 0
-        session["last_draft_text"] = ""
-        session["pre_roll"].clear()
+        if tail_carry is not None and len(tail_carry) > 0:
+            # 延續谷底後的尾音作為下一句開頭，零掉字
+            session["in_utterance"] = True
+            session["utterance_chunks"] = [tail_carry]
+            session["utterance_start_sample"] = carry_start_sample
+            session["utterance_samples"] = len(tail_carry)
+            session["utterance_speech_samples"] = len(tail_carry)
+            session["trailing_silence_samples"] = 0
+            session["last_draft_text"] = ""
+            session["pre_roll"].clear()
+            if stream is not None and self.streaming_recognizer is not None:
+                try:
+                    stream.accept_waveform(16000, tail_carry)
+                except Exception:
+                    pass
+        else:
+            session["in_utterance"] = False
+            session["utterance_chunks"] = []
+            session["utterance_samples"] = 0
+            session["utterance_speech_samples"] = 0
+            session["trailing_silence_samples"] = 0
+            session["last_draft_text"] = ""
+            session["pre_roll"].clear()
         return committed
 
     def stream_feed(self, session_id, audio_data, is_final=False):
@@ -1462,6 +1712,7 @@ class SherpaServer:
             rms = float(np.sqrt(np.mean(samples * samples))) if chunk_len > 0 else 0.0
             speech_th = session["speech_threshold"]
             silence_th = session["silence_threshold"]
+            lang = session.get("language", "auto")
 
             # 待機狀態（尚未進入語句）：只有能量跨過門檻才喚醒解碼，平時完全不耗 CPU
             if not session["in_utterance"]:
@@ -1483,7 +1734,7 @@ class SherpaServer:
                         stream.accept_waveform(16000, samples)
                 else:
                     if chunk_len > 0:
-                        session["pre_roll"].append(samples)
+                        self._push_pre_roll(session, samples, max_samples=5600)
                     self.streaming_vad_skipped += 1
                     full_buf = session["text_buffer"]
                     session["last_partial_text"] = full_buf
@@ -1524,30 +1775,54 @@ class SherpaServer:
                 raw_draft = self._extract_online_result_text(result)
                 zipformer_endpoint = bool(self.streaming_recognizer.is_endpoint(stream))
 
-            draft_text = normalize_english_case(to_traditional(raw_draft)) if raw_draft else ""
-            if is_filler_hallucination(draft_text) and rms < 0.020:
+            if raw_draft:
+                draft_text = (
+                    normalize_english_case(to_traditional(raw_draft))
+                    if lang in ("auto", "zh", "yue")
+                    else normalize_english_case(raw_draft)
+                )
+            else:
+                draft_text = ""
+            if session.get("filter_fillers", True) and is_filler_hallucination(draft_text) and rms < 0.020:
                 draft_text = ""
             session["last_draft_text"] = draft_text
 
-            # 判斷是否觸發句末定稿（Pass 2 精修）：
+            # 動態自適應斷句判斷（改善 Discord 語音／長對話亂斷句與吃字）：
             # 1. 呼叫端明確標記 is_final
-            # 2. Zipformer 偵測到語音端點（且至少累積到有效語音）
-            # 3. 停頓靜音達 pause_sec（預設 ~0.52s）
-            # 4. 連續講話不換氣達 max_segment_sec（預設 10s 遇微停頓 0.16s，或硬上限 14s 強制切子句）
+            # 2. 動態停頓靜音門檻：短句給足換氣空間（0.72s），中句 0.58s，長句（>=6s）遇 0.38s 停頓即切句
+            #    （若呼叫端明確指定 pause_sec 則尊重該基準值）
+            # 3. Zipformer 端點只在「已有明顯停頓 (>=0.45s) 或語句已夠長 (>=5s)」才採信，避免 Krisp 降噪切斷氣音造成誤斷
+            # 4. 連續講話觸及 max_segment_sec（預設 10s）遇短頓 0.18s 切句；完全不換氣達 +3.5s 時走谷底切分＋尾音延續
             utt_sec = session["utterance_samples"] / 16000.0
             speech_sec = session["utterance_speech_samples"] / 16000.0
             sil_sec = session["trailing_silence_samples"] / 16000.0
 
-            pause_hit = speech_sec >= 0.18 and sil_sec >= session["pause_sec"]
-            ep_hit = zipformer_endpoint and (speech_sec >= 0.18 or bool(raw_draft))
-            max_sec = session["max_segment_sec"]
-            clause_limit_hit = (utt_sec >= max_sec and sil_sec >= 0.16) or (utt_sec >= max_sec + 4.0)
+            explicit_pause = session.get("pause_sec")
+            if explicit_pause is not None:
+                effective_pause = explicit_pause
+            elif speech_sec < 2.5:
+                effective_pause = 0.72
+            elif speech_sec < 6.0:
+                effective_pause = 0.58
+            else:
+                effective_pause = 0.38
 
-            should_commit = bool(is_final or ep_hit or pause_hit or clause_limit_hit)
+            pause_hit = speech_sec >= 0.18 and sil_sec >= effective_pause
+            ep_hit = zipformer_endpoint and (speech_sec >= 0.25 or bool(raw_draft)) and (sil_sec >= 0.45 or utt_sec >= 5.0)
+            max_sec = session["max_segment_sec"]
+            soft_limit_hit = utt_sec >= max_sec and sil_sec >= 0.18
+            hard_valley_hit = utt_sec >= max_sec + 3.5
+
+            should_commit = bool(is_final or ep_hit or pause_hit or soft_limit_hit or hard_valley_hit)
             committed_segments = []
 
             if should_commit:
-                committed_segments = self._commit_current_utterance(session, raw_draft=raw_draft)
+                use_valley = bool(hard_valley_hit and not (is_final or pause_hit or soft_limit_hit))
+                committed_segments = self._commit_current_utterance(
+                    session,
+                    raw_draft=raw_draft,
+                    valley_split=use_valley,
+                )
                 draft_text = ""
 
             combined_preview = self._smart_append_text(session["text_buffer"], draft_text).strip()
@@ -1599,16 +1874,18 @@ class SherpaServer:
             if session.get("in_utterance") and session.get("utterance_chunks"):
                 self._commit_current_utterance(session, raw_draft=raw_tail_draft)
             elif raw_tail_draft and not session.get("segments"):
-                tail_line = self._finalize_pass2_text(raw_tail_draft, has_builtin_punct=False)
+                lang = session.get("language", "auto")
+                tail_line = self._finalize_pass2_text(raw_tail_draft, has_builtin_punct=False, language=lang)
                 if tail_line:
                     dur_now = round(session["sample_count"] / 16000.0, 2)
                     seg_item = {
                         "index": 0,
                         "text": tail_line,
-                        "draft": to_traditional(raw_tail_draft),
+                        "draft": to_traditional(raw_tail_draft) if lang in ("auto", "zh", "yue") else raw_tail_draft,
                         "start": 0.0,
                         "end": max(0.2, dur_now),
                         "engine": "zipformer-1pass",
+                        "language": lang,
                         "source": session.get("source_label", ""),
                     }
                     session["segments"].append(seg_item)
@@ -1619,6 +1896,7 @@ class SherpaServer:
             duration = session["sample_count"] / 16000.0
             elapsed = time.time() - session["start_time"]
 
+            session["vad"] = None
             del self.streaming_sessions[session_id]
             logger.info(
                 f"串流會話結束: {session_id}, 共 {len(segments)} 段, 結果: {stream_final[:60] if stream_final else '(空)'}"
@@ -1676,8 +1954,10 @@ class SherpaServer:
             if not os.path.exists(audio_path):
                 return {"success": False, "error": f"音頻文件不存在: {audio_path}"}
 
-            # 模型選擇：預設 Paraformer（快）；options.model=='whisper' 走精準模式
+            # 模型選擇：預設 Paraformer（快）；options.model=='whisper' 走精準模式；
+            # 若使用者在設定指定特定語系（en/ja/ko/yue）或選擇 SenseVoice，自動導向對應語系的 SenseVoiceSmall。
             options = options or {}
+            asr_lang = self._normalize_asr_language(options.get("asr_language", "auto"))
             # 自動列點（第一二三→1.2.3）：預設關，依使用者設定逐次帶入
             set_format_lists_enabled(options.get("auto_format_lists", False))
             use_whisper = options.get("model") == "whisper"
@@ -1691,14 +1971,14 @@ class SherpaServer:
                     logger.warning(f"Whisper 不可用，改用 Paraformer: {e}")
                     use_whisper = False
                     recognizer = self.recognizer
-            elif options.get("profile") == "sensevoice":
-                # 中英雙語模式：SenseVoiceSmall（內建標點與 ITN）
+            elif options.get("profile") == "sensevoice" or asr_lang in ("en", "ja", "ko", "yue"):
+                # 多語模式（SenseVoiceSmall 內建標點與 ITN）
                 try:
-                    recognizer = self._get_sensevoice_recognizer()
+                    recognizer = self._get_sensevoice_recognizer(language=asr_lang)
                     use_sensevoice = True
-                    logger.info("使用中英雙語模型（SenseVoiceSmall）辨識")
+                    logger.info(f"使用 SenseVoiceSmall 辨識 (language={asr_lang})")
                 except Exception as e:
-                    logger.warning(f"SenseVoice 模型不可用，改用標準 Paraformer: {e}")
+                    logger.warning(f"SenseVoice(lang={asr_lang}) 模型不可用，改用標準 Paraformer: {e}")
                     use_sensevoice = False
             elif options.get("profile") == "fast":
                 # 效能模式：paraformer-small，給弱 CPU 的機器用
@@ -1763,12 +2043,19 @@ class SherpaServer:
                 def _finalize_line(raw):
                     if not raw or not raw.strip():
                         return ""
+                    if asr_lang in ("ja", "ko"):
+                        return " ".join(raw.strip().splitlines()).strip()
+                    if asr_lang == "en":
+                        line = normalize_english_case(localize_english_punct(raw.strip()))
+                        if user_hotwords:
+                            line = apply_offline_hotwords(line, user_hotwords, score=self.hotwords_score)
+                        return line.replace("\n", " ").strip()
                     cleaned = clean_transcript(raw, extra_valid_redup=extra_redups)
                     # SenseVoice 開 use_itn=True 已內建標點，跳過 ct-transformer 避免重複標點
                     puncted = cleaned if use_sensevoice else self._add_punctuation(cleaned)
                     line = apply_punct_rules(puncted)
                     line = localize_english_punct(line)
-                    line = to_traditional(strip_short_trailing_period(line))
+                    line = normalize_english_case(to_traditional(strip_short_trailing_period(line)))
                     if user_hotwords:
                         line = apply_offline_hotwords(line, user_hotwords, score=self.hotwords_score)
                     line = apply_emoji(line)
@@ -1886,11 +2173,16 @@ class SherpaServer:
                 else:
                     text = (stream.result.text or "").strip()
 
-            # 文字清理：全形英文→半形 + 去口吃重複（保留正常疊字與熱詞疊字名、保留換行）
+            # 文字清理與依語系後處理：
+            # 日文／韓文跳過中文標點、簡轉繁與中文拼音詞庫，防止日文漢字或韓文被改壞；
+            # 英文跳過中文簡轉繁與中文語助詞規則，保留英文標點大小寫與英文專有名詞詞庫。
             _decode_ms = (time.time() - start_time) * 1000  # 含 gate；decode 為主
             user_hotwords = self._get_user_hotwords() if self.hotwords_enabled else []
             extra_redups = extract_hotword_redups(user_hotwords) if user_hotwords else None
-            text = clean_transcript(text, extra_valid_redup=extra_redups)
+            if asr_lang in ("ja", "ko"):
+                text = text.strip()
+            else:
+                text = clean_transcript(text, extra_valid_redup=extra_redups)
 
             elapsed = time.time() - start_time
             rtf = elapsed / duration
@@ -1898,46 +2190,59 @@ class SherpaServer:
             self.transcription_count += 1
             self.total_audio_duration += duration
 
-            # 逐行加標點（ct-punc 模型）+ 句末語助詞規則。
-            # SenseVoice 開 use_itn=True 已自帶標點與數字正規化，跳過 ct-punc 避免重複標點又省延遲。
-            punct_lines = []
-            for ln in text.split("\n"):
-                if ln.strip():
-                    p = ln if use_sensevoice else self._add_punctuation(ln)
-                    p = apply_punct_rules(p)
-                    punct_lines.append(p)
-                else:
-                    punct_lines.append(ln)
-            text_with_punc = "\n".join(punct_lines)
-            # 規則式列點排版（免 AI）：第一/第二/第三… → 1. 2. 3. 換行清單
-            text_with_punc = format_lists(text_with_punc)
-            # 純英文行轉英文標點慣例（半形 + 句首大寫），中英混雜行不動
-            text_with_punc = localize_english_punct(text_with_punc)
+            if asr_lang in ("ja", "ko"):
+                final_text = text.strip()
+                raw_out_text = final_text
+            elif asr_lang == "en":
+                final_text = normalize_english_case(localize_english_punct(text))
+                if user_hotwords:
+                    before_hw = final_text
+                    final_text = apply_offline_hotwords(final_text, user_hotwords, score=self.hotwords_score)
+                    if final_text != before_hw:
+                        logger.info(f"熱詞修正生效 (score={self.hotwords_score:.1f}): '{before_hw[:60]}' -> '{final_text[:60]}'")
+                raw_out_text = text
+            else:
+                # 逐行加標點（ct-punc 模型）+ 句末語助詞規則。
+                # SenseVoice 開 use_itn=True 已自帶標點與數字正規化，跳過 ct-punc 避免重複標點又省延遲。
+                punct_lines = []
+                for ln in text.split("\n"):
+                    if ln.strip():
+                        p = ln if use_sensevoice else self._add_punctuation(ln)
+                        p = apply_punct_rules(p)
+                        punct_lines.append(p)
+                    else:
+                        punct_lines.append(ln)
+                text_with_punc = "\n".join(punct_lines)
+                # 規則式列點排版（免 AI）：第一/第二/第三… → 1. 2. 3. 換行清單
+                text_with_punc = format_lists(text_with_punc)
+                # 純英文行轉英文標點慣例（半形 + 句首大寫），中英混雜行不動
+                text_with_punc = localize_english_punct(text_with_punc)
 
-            final_text = normalize_english_case(to_traditional(strip_short_trailing_period(text_with_punc)))
-            if user_hotwords:
-                before_hw = final_text
-                final_text = apply_offline_hotwords(final_text, user_hotwords, score=self.hotwords_score)
-                if final_text != before_hw:
-                    logger.info(f"熱詞修正生效 (score={self.hotwords_score:.1f}): '{before_hw[:60]}' -> '{final_text[:60]}'")
-            final_text = apply_emoji(final_text)
+                final_text = normalize_english_case(to_traditional(strip_short_trailing_period(text_with_punc)))
+                if user_hotwords:
+                    before_hw = final_text
+                    final_text = apply_offline_hotwords(final_text, user_hotwords, score=self.hotwords_score)
+                    if final_text != before_hw:
+                        logger.info(f"熱詞修正生效 (score={self.hotwords_score:.1f}): '{before_hw[:60]}' -> '{final_text[:60]}'")
+                final_text = apply_emoji(final_text)
+                raw_out_text = to_traditional(text)
 
             _total_ms = (time.time() - start_time) * 1000
             logger.info(
                 f"耗時分解: gate={locals().get('_gate_ms', 0):.0f}ms "
                 f"decode(含gate)={locals().get('_decode_ms', _total_ms):.0f}ms "
                 f"後處理={_total_ms - locals().get('_decode_ms', _total_ms):.0f}ms "
-                f"total={_total_ms:.0f}ms 音訊={duration:.1f}s"
+                f"total={_total_ms:.0f}ms 音訊={duration:.1f}s lang={asr_lang}"
             )
             logger.info(f"轉錄完成: {final_text[:100]}... (RTF: {rtf:.3f})")
 
             return {
                 "success": True,
                 "text": final_text,
-                "raw_text": to_traditional(text),  # 保留原始無標點文本
+                "raw_text": raw_out_text,  # 保留原始無標點文本
                 "confidence": 0.95,  # sherpa-onnx 不提供置信度，給個默認值
                 "duration": duration,
-                "language": "zh-TW",
+                "language": "zh-TW" if asr_lang in ("auto", "zh", "yue") else asr_lang,
                 "model_type": "sherpa-onnx",
                 "rtf": rtf,
                 "process_time": elapsed,
@@ -2320,7 +2625,10 @@ class SherpaServer:
                 # ========== 串流辨識命令 ==========
                 # ========== 邊錄邊算（precog）命令 ==========
                 elif action == "precog_start":
-                    result = self.precog_start(command.get("profile", "standard"))
+                    result = self.precog_start(
+                        command.get("profile", "standard"),
+                        command.get("language", "auto"),
+                    )
                 elif action == "precog_feed":
                     result = self.precog_feed(command.get("audio_data"))
                 elif action == "precog_abort":

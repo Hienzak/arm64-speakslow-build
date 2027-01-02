@@ -344,13 +344,15 @@ export const useRecording = (modelStatus) => {
       processor.connect(audioContext.destination);
 
       // 邊錄邊算：每秒檢查，超過門檻就啟動 precog 並持續餵新音訊
-      // 效能模式（asr_profile: standard | fast）跟正式辨識用同一顆模型
+      // 效能模式（asr_profile: standard | sensevoice | fast）與辨識語言（asr_language）跟正式辨識保持一致
       let asrProfile = 'standard';
+      let asrLanguage = 'auto';
       try {
         asrProfile = await window.electronAPI?.getSetting?.('asr_profile', 'standard') || 'standard';
-      } catch (e) { /* 預設 standard */ }
+        asrLanguage = await window.electronAPI?.getSetting?.('asr_language', 'auto') || 'auto';
+      } catch (e) { /* 預設 standard / auto */ }
       if (stale()) { abandon('precog 設定讀取太晚'); return; }
-      precogRef.current = { active: false, fedChunks: 0, recoveryFed: 0, timer: null, profile: asrProfile };
+      precogRef.current = { active: false, fedChunks: 0, recoveryFed: 0, timer: null, profile: asrProfile, language: asrLanguage };
       const srcRate = audioContext.sampleRate;
       // 崩潰救援：開一條暫存檔，錄音中持續寫入；正常/取消停止時會刪掉
       try { window.electronAPI?.recoveryBegin?.(); } catch (e) { /* ignore */ }
@@ -370,7 +372,7 @@ export const useRecording = (modelStatus) => {
           }
           if (!p.active) {
             if (totalSamples / srcRate < PRECOG_START_SEC) return;
-            const r = await window.electronAPI?.precogStart?.(p.profile);
+            const r = await window.electronAPI?.precogStart?.(p.profile, p.language);
             if (!r?.success) { stopPrecogTimer(); return; } // 後端不支援就放棄
             p.active = true;
           }
@@ -467,9 +469,11 @@ export const useRecording = (modelStatus) => {
       const autoFormatLists = await window.electronAPI?.getSetting?.('auto_format_lists', false);
       const autoLineBreak = await window.electronAPI?.getSetting?.('auto_line_break', false);
       const saveAudio = await window.electronAPI?.getSetting?.('save_audio', true);
+      const asrLanguage = (await window.electronAPI?.getSetting?.('asr_language', 'auto')) || 'auto';
       await processAudio(wavBlob, {
         use_precog: precogActive,
         profile: precogRef.current.profile || 'standard',
+        asr_language: asrLanguage,
         auto_format_lists: autoFormatLists === true,
         auto_line_break: autoLineBreak === true,
         save_audio: saveAudio !== false,
@@ -524,8 +528,10 @@ export const useRecording = (modelStatus) => {
           //（如「郁文」→「鬱文」、「周杰倫」→「周傑倫」、「范怡君」→「範怡君」）當成簡體字改壞！
           const targetLang = await window.electronAPI.getSetting('language', 'zh-TW');
           const shouldConvert = await window.electronAPI.getSetting('convert_transcription', true);
+          const selectedAsrLang = transcribeOptions?.asr_language || 'auto';
+          const isNonChineseAsr = ['en', 'ja', 'ko'].includes(selectedAsrLang);
 
-          if (shouldConvert && targetLang === 'zh-CN') {
+          if (shouldConvert && targetLang === 'zh-CN' && !isNonChineseAsr) {
             raw_text = convertText(raw_text, 'zh-CN');
           }
 

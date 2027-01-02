@@ -10,7 +10,7 @@
 
 ![Arch](https://img.shields.io/badge/Windows-ARM64%20%26%20x64%20原生版-0078D6)
 ![Base](https://img.shields.io/badge/原版-SpeakSlow%20v1.0.41-green)
-![Version](https://img.shields.io/badge/目前版本-v1.0.41--arm64.11-blue)
+![Version](https://img.shields.io/badge/目前版本-v1.0.41--arm64.12-blue)
 ![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey)
 
 </div>
@@ -27,7 +27,7 @@
 
 ## 下載哪一個？
 
-直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.11`**：
+直接到 **[Releases 頁面](https://github.com/Hienzak/arm64-speakslow-build/releases)** 下載最新版 **`v1.0.41-arm64.12`**：
 
 ### 1. Surface Pro 12 ／ Snapdragon X 系列 ARM 筆電（原生 `ARM64`）
 | 版本 | 檔名 | 要選哪個？ |
@@ -65,6 +65,7 @@
 
 | 版本 | 重點更新 | 詳細說明 |
 | :--- | :--- | :--- |
+| **`v1.0.41-arm64.12`** | 改善 Discord 語音辨識與動態斷句（獨立 VAD 裁靜音＋有效幀響度正規化＋谷底切分不掉字＋通訊端點偵測）、新增離線與字幕通用「指定辨識語言」（自動／中／英／日／韓／粵）、字幕條新增「顯示歷史」勾選框、12–36px 細調字體、文字選取複製、常駐回最新字幕鈕，以及收音靈敏度三檔與語氣詞過濾手動開關 | [更新說明](docs/release-notes/v1.0.41-arm64.12.md) |
 | **`v1.0.41-arm64.11`** | 即時字幕寬度自適應流式排版、滑鼠移開自動隱藏設定列（含鎖定時）、留存更久歷史可滾輪回看、熱鍵改 `Ctrl+Alt+C` 單鍵開關自動開跑、修英文全大寫與靜音「嗯」幻聽、修路線 A 按鍵分流與自訂觸發鍵顯示 | [更新說明](docs/release-notes/v1.0.41-arm64.11.md) |
 | **`v1.0.41-arm64.10`** | 新增 Win11 風格「即時輔助字幕」（支援單獨抓指定軟體聲音、雙軌會議、SRT 匯出）、升級 Two-Pass 雙階段精修、設定頁路線 A 實驗核取方塊，並同步提供 ARM64 與 x64 雙架構安裝包 | [更新說明](docs/release-notes/v1.0.41-arm64.10.md) |
 | **`v1.0.41-arm64.9`** | 修好人名被重複轉繁體改成錯字的問題、改善收音清晰度、把「熱詞」與「字典」合併成「個人詞庫」並支援改字一鍵加入詞庫 | [更新說明](docs/release-notes/v1.0.41-arm64.9.md) |

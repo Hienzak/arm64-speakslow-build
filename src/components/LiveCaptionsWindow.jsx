@@ -16,6 +16,8 @@ import {
   Mic,
   Monitor,
   Users,
+  SlidersHorizontal,
+  Check,
 } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import {
@@ -25,11 +27,18 @@ import {
 } from '../utils/audioResample.mjs';
 import { buildSrtContent, buildTxtTranscript } from '../utils/srtFormatter.mjs';
 
-const FONT_SIZE_CLASSES = {
-  sm: 'text-[15px] leading-relaxed',
-  md: 'text-[19px] leading-relaxed',
-  lg: 'text-[24px] leading-snug',
-};
+const MIN_FONT_PX = 12;
+const MAX_FONT_PX = 36;
+const DEFAULT_FONT_PX = 19;
+const LEGACY_FONT_MAP = { sm: 15, md: 19, lg: 24 };
+const VALID_CAPTION_LANGS = ['auto', 'zh', 'en', 'ja', 'ko', 'yue'];
+const VALID_SENSITIVITIES = ['sensitive', 'standard', 'strict'];
+
+function clampFontPx(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return DEFAULT_FONT_PX;
+  return Math.max(MIN_FONT_PX, Math.min(MAX_FONT_PX, Math.round(num)));
+}
 
 /**
  * 將同音源且時間相近的連續定稿合併為流式段落群組，讓文字自然吃滿整個視窗寬度並隨拉大視窗自動重新折行；
@@ -78,7 +87,14 @@ export default function LiveCaptionsWindow() {
 
   const [dock, setDock] = useState('bottom'); // 'bottom' | 'top' | 'free'
   const [expanded, setExpanded] = useState(false);
-  const [fontSize, setFontSize] = useState('md'); // 'sm' | 'md' | 'lg'
+  const [fontPx, setFontPx] = useState(DEFAULT_FONT_PX);
+  const [showHistory, setShowHistory] = useState(true);
+  const [captionLang, setCaptionLang] = useState('auto'); // 'auto' | 'zh' | 'en' | 'ja' | 'ko' | 'yue'
+  const [sensitivity, setSensitivity] = useState('standard'); // 'sensitive' | 'standard' | 'strict'
+  const [filterFillers, setFilterFillers] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [selectedText, setSelectedText] = useState('');
+  const [selectionCopiedFlash, setSelectionCopiedFlash] = useState(false);
   const [clickLocked, setClickLocked] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
@@ -94,6 +110,9 @@ export default function LiveCaptionsWindow() {
   const sourceModeRef = useRef('system');
   const selectedPidRef = useRef(0);
   const selectedAppNameRef = useRef('');
+  const captionLangRef = useRef('auto');
+  const sensitivityRef = useRef('standard');
+  const filterFillersRef = useRef(true);
   const initializedRef = useRef(false);
   const pendingAutoStartRef = useRef(false);
 
@@ -101,6 +120,9 @@ export default function LiveCaptionsWindow() {
   useEffect(() => { sourceModeRef.current = sourceMode; }, [sourceMode]);
   useEffect(() => { selectedPidRef.current = selectedPid; }, [selectedPid]);
   useEffect(() => { selectedAppNameRef.current = selectedAppName; }, [selectedAppName]);
+  useEffect(() => { captionLangRef.current = captionLang; }, [captionLang]);
+  useEffect(() => { sensitivityRef.current = sensitivity; }, [sensitivity]);
+  useEffect(() => { filterFillersRef.current = filterFillers; }, [filterFillers]);
 
   const stopRendererAudioStreams = useCallback(() => {
     for (const fn of rendererCleanupRef.current) {
@@ -214,11 +236,18 @@ export default function LiveCaptionsWindow() {
       if (savedProf === 'sensevoice') asrProfile = 'sensevoice';
     } catch (_e) { /* ignore */ }
 
+    const lang = opts.language || captionLangRef.current || 'auto';
+    const sens = opts.sensitivity || sensitivityRef.current || 'standard';
+    const fillers = opts.filterFillers !== undefined ? opts.filterFillers : filterFillersRef.current;
+
     const res = await window.electronAPI?.startLiveCaptions?.({
       sourceMode: mode,
       targetPid: mode === 'system' ? 0 : pid,
       targetAppName: mode === 'system' ? '' : appName,
       refineProfile: asrProfile,
+      language: lang,
+      sensitivity: sens,
+      filterFillers: fillers,
     });
 
     if (!res || !res.success) {
@@ -273,8 +302,41 @@ export default function LiveCaptionsWindow() {
     let mounted = true;
     (async () => {
       try {
-        const savedSize = await window.electronAPI?.getSetting?.('live_captions_font_size', 'md');
-        if (mounted && ['sm', 'md', 'lg'].includes(savedSize)) setFontSize(savedSize);
+        const savedFontPx = await window.electronAPI?.getSetting?.('live_captions_font_px', null);
+        if (mounted) {
+          if (savedFontPx != null && Number.isFinite(Number(savedFontPx))) {
+            setFontPx(clampFontPx(savedFontPx));
+          } else {
+            const legacySize = await window.electronAPI?.getSetting?.('live_captions_font_size', 'md');
+            setFontPx(LEGACY_FONT_MAP[legacySize] || DEFAULT_FONT_PX);
+          }
+        }
+
+        const savedShowHistory = await window.electronAPI?.getSetting?.('live_captions_show_history', true);
+        if (mounted) setShowHistory(savedShowHistory !== false);
+
+        const savedCaptionLang = await window.electronAPI?.getSetting?.('live_captions_language', null);
+        const globalAsrLang = await window.electronAPI?.getSetting?.('asr_language', 'auto');
+        const resolvedLang = VALID_CAPTION_LANGS.includes(savedCaptionLang)
+          ? savedCaptionLang
+          : (VALID_CAPTION_LANGS.includes(globalAsrLang) ? globalAsrLang : 'auto');
+        if (mounted) {
+          setCaptionLang(resolvedLang);
+          captionLangRef.current = resolvedLang;
+        }
+
+        const savedSens = await window.electronAPI?.getSetting?.('live_captions_sensitivity', 'standard');
+        if (mounted && VALID_SENSITIVITIES.includes(savedSens)) {
+          setSensitivity(savedSens);
+          sensitivityRef.current = savedSens;
+        }
+
+        const savedFilterFillers = await window.electronAPI?.getSetting?.('live_captions_filter_fillers', true);
+        if (mounted) {
+          const ff = savedFilterFillers !== false;
+          setFilterFillers(ff);
+          filterFillersRef.current = ff;
+        }
 
         const savedMode = await window.electronAPI?.getSetting?.('live_captions_source_mode', 'system');
         if (mounted && ['system', 'app', 'mic', 'dual'].includes(savedMode)) {
@@ -407,12 +469,55 @@ export default function LiveCaptionsWindow() {
     setPinnedToBottom(distanceFromBottom < 36);
   }, []);
 
-  // 新句子進入時，若使用者停在底部就自動捲到最新字幕
+  // 追蹤字幕文字選取，支援 Ctrl+C、右鍵立即複製與浮動複製鈕
+  const syncSelectionState = useCallback(() => {
+    const sel = window.getSelection?.();
+    const txt = (sel ? sel.toString() : '').trim();
+    if (txt && scrollRef.current && sel?.anchorNode && scrollRef.current.contains(sel.anchorNode)) {
+      setSelectedText(txt);
+    } else {
+      setSelectedText('');
+    }
+  }, []);
+
+  const copySelectedCaptionText = useCallback(async (explicitText = null) => {
+    const txt = (explicitText ?? window.getSelection?.()?.toString() ?? selectedText).trim();
+    if (!txt) return false;
+    try {
+      await window.electronAPI?.copyText?.(txt);
+    } catch (_e) {
+      try { await navigator.clipboard?.writeText?.(txt); } catch (_err) { /* ignore */ }
+    }
+    setSelectionCopiedFlash(true);
+    setTimeout(() => setSelectionCopiedFlash(false), 1400);
+    return true;
+  }, [selectedText]);
+
   useEffect(() => {
-    if (pinnedToBottom && scrollRef.current) {
+    const onSelChange = () => syncSelectionState();
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const txt = (window.getSelection?.()?.toString() || '').trim();
+        if (txt) {
+          e.preventDefault();
+          copySelectedCaptionText(txt);
+        }
+      }
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('selectionchange', onSelChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [syncSelectionState, copySelectedCaptionText]);
+
+  // 新句子進入時，若使用者停在底部（或隱藏歷史）就自動捲到最新字幕
+  useEffect(() => {
+    if ((pinnedToBottom || !showHistory) && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [segments, drafts, dictationPreview, expanded, pinnedToBottom]);
+  }, [segments, drafts, dictationPreview, expanded, pinnedToBottom, showHistory]);
 
   const handleStop = useCallback(async () => {
     stopRendererAudioStreams();
@@ -466,15 +571,60 @@ export default function LiveCaptionsWindow() {
     await window.electronAPI?.setLiveCaptionsExpanded?.(next);
   }, [expanded]);
 
-  const handleCycleFontSize = useCallback(() => {
-    const order = ['sm', 'md', 'lg'];
-    const next = order[(order.indexOf(fontSize) + 1) % order.length];
-    setFontSize(next);
-    window.electronAPI?.setSetting?.('live_captions_font_size', next).catch(() => {});
-  }, [fontSize]);
+  const handleFontPxChange = useCallback((nextVal) => {
+    const clamped = clampFontPx(nextVal);
+    setFontPx(clamped);
+    window.electronAPI?.setSetting?.('live_captions_font_px', clamped).catch(() => {});
+  }, []);
+
+  const handleToggleShowHistory = useCallback((checked) => {
+    const next = Boolean(checked);
+    setShowHistory(next);
+    if (!next) {
+      setPinnedToBottom(true);
+    }
+    window.electronAPI?.setSetting?.('live_captions_show_history', next).catch(() => {});
+  }, []);
+
+  const handleLanguageChange = useCallback(async (nextLang) => {
+    if (!VALID_CAPTION_LANGS.includes(nextLang)) return;
+    setCaptionLang(nextLang);
+    captionLangRef.current = nextLang;
+    window.electronAPI?.setSetting?.('live_captions_language', nextLang).catch(() => {});
+    if (runningRef.current) {
+      await handleStart(sourceModeRef.current, selectedPidRef.current, selectedAppNameRef.current, {
+        language: nextLang,
+      });
+    }
+  }, [handleStart]);
+
+  const handleSensitivityChange = useCallback(async (nextSens) => {
+    if (!VALID_SENSITIVITIES.includes(nextSens)) return;
+    setSensitivity(nextSens);
+    sensitivityRef.current = nextSens;
+    window.electronAPI?.setSetting?.('live_captions_sensitivity', nextSens).catch(() => {});
+    if (runningRef.current) {
+      await handleStart(sourceModeRef.current, selectedPidRef.current, selectedAppNameRef.current, {
+        sensitivity: nextSens,
+      });
+    }
+  }, [handleStart]);
+
+  const handleFilterFillersChange = useCallback(async (nextVal) => {
+    const next = Boolean(nextVal);
+    setFilterFillers(next);
+    filterFillersRef.current = next;
+    window.electronAPI?.setSetting?.('live_captions_filter_fillers', next).catch(() => {});
+    if (runningRef.current) {
+      await handleStart(sourceModeRef.current, selectedPidRef.current, selectedAppNameRef.current, {
+        filterFillers: next,
+      });
+    }
+  }, [handleStart]);
 
   const handleToggleLock = useCallback(async (nextLocked) => {
     setClickLocked(nextLocked);
+    if (nextLocked) setSettingsOpen(false);
     await window.electronAPI?.setLiveCaptionsIgnoreMouse?.(nextLocked, true);
   }, []);
 
@@ -523,11 +673,12 @@ export default function LiveCaptionsWindow() {
     await window.electronAPI?.closeLiveCaptions?.();
   }, [stopRendererAudioStreams]);
 
-  // 精簡模式也保留最近 200 句讓滑鼠滾輪隨時往上回看，展開歷史則顯示全部（最多 2500 句）
-  const visibleSegments = useMemo(
-    () => (expanded ? segments : segments.slice(-200)),
-    [expanded, segments]
-  );
+  // 隱藏歷史時僅顯示最新 1 句定稿＋即時草稿（背景仍完整保留 2500 句供匯出或重新勾選）；
+  // 開啟歷史時精簡模式可往上捲看最近 200 句、展開歷史顯示全部 2500 句。
+  const visibleSegments = useMemo(() => {
+    if (!showHistory) return segments.slice(-1);
+    return expanded ? segments : segments.slice(-200);
+  }, [showHistory, expanded, segments]);
 
   const flowedGroups = useMemo(
     () => groupSegmentsForFlow(visibleSegments),
@@ -552,8 +703,8 @@ export default function LiveCaptionsWindow() {
   ].filter(Boolean);
 
   const hasContent = Boolean(dictationPreview) || visibleSegments.length > 0 || activeDrafts.length > 0;
-  // 控制列顯示條件：滑鼠懸浮時顯示；若尚未啟動且無任何字幕內容（待機空白）或有錯誤時保留控制列方便操作
-  const showFullControls = !clickLocked && (isHovered || (!running && !hasContent) || Boolean(errorMsg));
+  // 控制列顯示條件：滑鼠懸浮、設定彈窗開啟、待機空白或有錯誤時顯示；滑鼠離開即自動收合
+  const showFullControls = !clickLocked && (isHovered || settingsOpen || (!running && !hasContent) || Boolean(errorMsg));
   // 鎖定狀態下，只在滑鼠懸浮於視窗上時才浮出右上角極簡解鎖膠囊，滑鼠一移開立刻完全消失
   const showLockedUnlockPill = clickLocked && isHovered;
 
@@ -586,7 +737,7 @@ export default function LiveCaptionsWindow() {
         <div
           className={`shrink-0 overflow-hidden transition-all duration-150 ${
             showFullControls
-              ? 'max-h-28 opacity-100 px-3 py-1.5 bg-white/[0.04] border-b border-white/10'
+              ? 'max-h-40 opacity-100 px-3 py-1.5 bg-white/[0.04] border-b border-white/10'
               : 'max-h-0 opacity-0 px-3 py-0 border-b-0 pointer-events-none'
           }`}
           style={{ WebkitAppRegion: clickLocked ? 'no-drag' : 'drag' }}
@@ -698,9 +849,37 @@ export default function LiveCaptionsWindow() {
                   </button>
                 </div>
               )}
+              {/* 辨識語言快選下拉（避免 Discord 語音誤判日韓語） */}
+              <select
+                value={captionLang}
+                onChange={(e) => handleLanguageChange(e.target.value)}
+                title={t('liveCaptions.langTooltip')}
+                className="px-1.5 py-0.5 rounded-md bg-neutral-900 text-neutral-100 border border-white/15 text-[11px] focus:outline-none focus:border-sky-400"
+              >
+                <option value="auto">{t('liveCaptions.langAuto')}</option>
+                <option value="zh">{t('liveCaptions.langZh')}</option>
+                <option value="en">{t('liveCaptions.langEn')}</option>
+                <option value="ja">{t('liveCaptions.langJa')}</option>
+                <option value="ko">{t('liveCaptions.langKo')}</option>
+                <option value="yue">{t('liveCaptions.langYue')}</option>
+              </select>
+
+              {/* 是否顯示歷史字幕核取方塊 */}
+              <label
+                title={t('liveCaptions.showHistoryTooltip')}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/12 border border-white/10 text-[11px] text-neutral-200 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={showHistory}
+                  onChange={(e) => handleToggleShowHistory(e.target.checked)}
+                  className="w-3 h-3 rounded accent-sky-500 cursor-pointer"
+                />
+                <span>{t('liveCaptions.showHistory')}</span>
+              </label>
             </div>
 
-            {/* 右側：停靠位置、字級、展開歷史、穿透鎖、匯出與關閉 */}
+            {/* 右側：停靠位置、細調字級、進階收音設定、展開歷史、穿透鎖、匯出與關閉 */}
             <div className="flex items-center gap-1 shrink-0" style={{ WebkitAppRegion: 'no-drag' }}>
               <div className="inline-flex items-center rounded-md bg-white/[0.06] p-0.5 border border-white/10 text-[11px]">
                 {[
@@ -723,13 +902,46 @@ export default function LiveCaptionsWindow() {
                 ))}
               </div>
 
+              {/* 像素級字體大小微調（12px–36px，每次 ±1px） */}
+              <div
+                className="inline-flex items-center rounded-md bg-white/[0.06] border border-white/10 text-[11px]"
+                title={t('liveCaptions.fontSizeTooltip')}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleFontPxChange(fontPx - 1)}
+                  disabled={fontPx <= MIN_FONT_PX}
+                  title={t('liveCaptions.fontDecrease')}
+                  className="px-1.5 py-0.5 text-neutral-200 hover:bg-white/15 rounded-l-md disabled:opacity-35"
+                >
+                  A-
+                </button>
+                <span className="px-1 text-[10px] font-mono text-neutral-300 tabular-nums select-none">
+                  {fontPx}px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleFontPxChange(fontPx + 1)}
+                  disabled={fontPx >= MAX_FONT_PX}
+                  title={t('liveCaptions.fontIncrease')}
+                  className="px-1.5 py-0.5 text-neutral-200 hover:bg-white/15 rounded-r-md disabled:opacity-35"
+                >
+                  A+
+                </button>
+              </div>
+
+              {/* 進階收音設定彈窗鈕（靈敏度三檔 / 語氣詞過濾 / 字級滑桿） */}
               <button
                 type="button"
-                onClick={handleCycleFontSize}
-                title={t('liveCaptions.fontSizeTooltip')}
-                className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/15 text-[11px] font-semibold text-neutral-200 border border-white/10"
+                onClick={() => setSettingsOpen((v) => !v)}
+                title={t('liveCaptions.captionSettings')}
+                className={`p-1 rounded-md transition-colors ${
+                  settingsOpen
+                    ? 'bg-sky-500/30 text-sky-200'
+                    : 'text-neutral-300 hover:text-white hover:bg-white/10'
+                }`}
               >
-                {fontSize === 'sm' ? 'A-' : fontSize === 'lg' ? 'A+' : 'A'}
+                <SlidersHorizontal className="w-3.5 h-3.5" />
               </button>
 
               <button
@@ -827,6 +1039,72 @@ export default function LiveCaptionsWindow() {
           </div>
         )}
 
+        {/* 進階字幕設定列：收音靈敏度三檔、語氣詞過濾開關與精細字體滑桿 */}
+        {settingsOpen && !clickLocked && (
+          <div
+            className="shrink-0 px-3 py-2 bg-neutral-900/95 border-b border-white/12 text-[11px] text-neutral-200 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+            style={{ WebkitAppRegion: 'no-drag' }}
+          >
+            {/* 收音靈敏度三檔 */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-neutral-400 font-medium">{t('liveCaptions.sensitivityLabel')}:</span>
+              <div className="inline-flex items-center rounded-md bg-white/[0.06] p-0.5 border border-white/10">
+                {[
+                  { id: 'sensitive', label: t('liveCaptions.sensitivitySensitive') },
+                  { id: 'standard', label: t('liveCaptions.sensitivityStandard') },
+                  { id: 'strict', label: t('liveCaptions.sensitivityStrict') },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSensitivityChange(opt.id)}
+                    className={`px-2 py-0.5 rounded transition-colors ${
+                      sensitivity === opt.id
+                        ? 'bg-sky-500/85 text-white font-medium'
+                        : 'text-neutral-300 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10px] text-neutral-400 hidden sm:inline">
+                {t('liveCaptions.sensitivityHint')}
+              </span>
+            </div>
+
+            {/* 語氣詞過濾 + 細調字體滑桿 */}
+            <div className="flex items-center gap-3 flex-wrap">
+              <label
+                title={t('liveCaptions.filterFillersDesc')}
+                className="inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={filterFillers}
+                  onChange={(e) => handleFilterFillersChange(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-sky-500 cursor-pointer"
+                />
+                <span>{t('liveCaptions.filterFillersLabel')}</span>
+              </label>
+
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-neutral-400">{t('liveCaptions.fontSizeLabel')}:</span>
+                <input
+                  type="range"
+                  min={MIN_FONT_PX}
+                  max={MAX_FONT_PX}
+                  step={1}
+                  value={fontPx}
+                  onChange={(e) => handleFontPxChange(Number(e.target.value))}
+                  className="w-24 accent-sky-500 cursor-pointer"
+                />
+                <span className="w-8 text-right font-mono text-neutral-300 tabular-nums">{fontPx}px</span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 錯誤提示列 */}
         {errorMsg && (
           <div className="px-3 py-1 bg-rose-500/20 border-b border-rose-400/30 text-xs text-rose-200 shrink-0">
@@ -834,12 +1112,25 @@ export default function LiveCaptionsWindow() {
           </div>
         )}
 
-        {/* 字幕主顯示區：吃滿整個視窗寬度，自動依視窗尺寸重新排字並支援往上捲動回看歷史 */}
+        {/* 字幕主顯示區：吃滿整個視窗寬度，自動依視窗尺寸重新排字，可自由選取並複製（Ctrl+C / 右鍵 / 浮動按鈕） */}
         <div
           ref={scrollRef}
           onScroll={handleCaptionScroll}
-          className={`flex-1 min-h-0 w-full px-4 py-2.5 overflow-y-auto break-words ${FONT_SIZE_CLASSES[fontSize]}`}
-          style={{ WebkitAppRegion: !clickLocked && !isHovered ? 'drag' : 'no-drag' }}
+          onMouseUp={syncSelectionState}
+          onKeyUp={syncSelectionState}
+          onContextMenu={(e) => {
+            const txt = (window.getSelection?.()?.toString() || '').trim();
+            if (txt) {
+              e.preventDefault();
+              copySelectedCaptionText(txt);
+            }
+          }}
+          className="flex-1 min-h-0 w-full px-4 py-2.5 overflow-y-auto break-words select-text cursor-text selection:bg-sky-500/45 selection:text-white"
+          style={{
+            WebkitAppRegion: 'no-drag',
+            fontSize: `${fontPx}px`,
+            lineHeight: fontPx >= 26 ? 1.38 : 1.55,
+          }}
         >
           {/* 路線 A 語音輸入即時預覽投影 */}
           {dictationPreview && (
@@ -947,17 +1238,40 @@ export default function LiveCaptionsWindow() {
           )}
         </div>
 
-        {/* 若使用者往上捲動看舊字幕，懸浮時顯示一顆「回最新字幕」快捷鈕 */}
-        {!pinnedToBottom && !clickLocked && isHovered && (
+        {/* 選取字幕文字時浮出快捷複製膠囊（亦可直接按 Ctrl+C 或右鍵複製） */}
+        {(selectedText || selectionCopiedFlash) && !clickLocked && (
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => copySelectedCaptionText()}
+            className={`absolute bottom-2.5 left-3 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium shadow-lg transition-colors cursor-pointer ${
+              selectionCopiedFlash
+                ? 'bg-emerald-600/95 text-white'
+                : 'bg-neutral-900/95 hover:bg-neutral-800 text-neutral-100 border border-white/20'
+            }`}
+          >
+            {selectionCopiedFlash ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+            <span>{selectionCopiedFlash ? t('liveCaptions.copiedSelection') : t('liveCaptions.copySelection')}</span>
+          </button>
+        )}
+
+        {/* 若使用者往上捲動看舊字幕，常駐顯示「↓ 回最新字幕」快捷鈕（不限滑鼠懸浮，鎖定狀態下移上去也能點） */}
+        {!pinnedToBottom && showHistory && visibleSegments.length > 0 && (
+          <button
+            type="button"
+            onMouseEnter={() => {
+              if (clickLocked) window.electronAPI?.setLiveCaptionsIgnoreMouse?.(false, true);
+            }}
+            onMouseLeave={() => {
+              if (clickLocked) window.electronAPI?.setLiveCaptionsIgnoreMouse?.(true, true);
+            }}
             onClick={() => {
               setPinnedToBottom(true);
               if (scrollRef.current) {
                 scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
               }
             }}
-            className="absolute bottom-2.5 right-3 z-20 px-2.5 py-1 rounded-full bg-sky-600/90 hover:bg-sky-500 text-white text-[11px] font-medium shadow-lg transition-colors"
+            className="absolute bottom-2.5 right-3 z-20 px-2.5 py-1 rounded-full bg-sky-600/90 hover:bg-sky-500 text-white text-[11px] font-medium shadow-lg transition-colors cursor-pointer"
           >
             {t('liveCaptions.jumpLatest')}
           </button>

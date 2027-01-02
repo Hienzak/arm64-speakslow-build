@@ -2,12 +2,27 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+const SENSITIVITY_PRESETS = {
+  sensitive: { speechThreshold: 0.0045, silenceThreshold: 0.0030 },
+  standard: { speechThreshold: 0.0080, silenceThreshold: 0.0052 },
+  strict: { speechThreshold: 0.0140, silenceThreshold: 0.0095 },
+};
+
+const SUPPORTED_LANGUAGES = ["auto", "zh", "en", "ja", "ko", "yue"];
+
 /**
  * 即時輔助字幕管理器（路線 B 主功能 + 路線 A 聽寫即時預覽共用）
  * - Windows 11 原生透過 wasapi_loopback_helper.exe 支援「指定單一軟體聲音」與「全系統電腦聲音」
  * - 支援雙軌會議模式（電腦/指定軟體 + 麥克風獨立會話並行，自動區分 [軟體名] 與 [我]）
  */
 class LiveCaptionsManager {
+  static resolveSensitivityThresholds(sensitivity = "standard") {
+    const key = Object.prototype.hasOwnProperty.call(SENSITIVITY_PRESETS, sensitivity)
+      ? sensitivity
+      : "standard";
+    return { key, ...SENSITIVITY_PRESETS[key] };
+  }
+
   constructor({ sherpaManager, databaseManager, windowManager, logger }) {
     this.sherpaManager = sherpaManager;
     this.databaseManager = databaseManager;
@@ -20,6 +35,9 @@ class LiveCaptionsManager {
     this.targetPid = 0;
     this.targetAppName = "";
     this.refineProfile = "auto";
+    this.language = "auto";
+    this.sensitivity = "standard";
+    this.filterFillers = true;
     this.sessionStartedAt = 0;
 
     this.helperProcess = null;
@@ -143,6 +161,9 @@ class LiveCaptionsManager {
       targetPid: this.targetPid,
       targetAppName: this.targetAppName,
       refineProfile: this.refineProfile,
+      language: this.language,
+      sensitivity: this.sensitivity,
+      filterFillers: this.filterFillers,
       helperAvailable: this.hasNativeHelper(),
       pass1Available: this.pass1Available,
       pass2Engine: this.pass2Engine,
@@ -224,6 +245,15 @@ class LiveCaptionsManager {
     const targetPid = Number(options.targetPid) || 0;
     const targetAppName = (options.targetAppName || "").trim();
     const refineProfile = options.refineProfile || "auto";
+    const language = SUPPORTED_LANGUAGES.includes(options.language) ? options.language : "auto";
+    const resolvedSens = LiveCaptionsManager.resolveSensitivityThresholds(options.sensitivity);
+    const speechThreshold = options.speechThreshold != null
+      ? Number(options.speechThreshold)
+      : resolvedSens.speechThreshold;
+    const silenceThreshold = options.silenceThreshold != null
+      ? Number(options.silenceThreshold)
+      : resolvedSens.silenceThreshold;
+    const filterFillers = options.filterFillers !== false;
 
     if (sourceMode === "app" && !targetPid) {
       return { success: false, error: "請先選擇要擷取聲音的目標軟體" };
@@ -244,6 +274,9 @@ class LiveCaptionsManager {
     this.targetPid = targetPid;
     this.targetAppName = targetAppName;
     this.refineProfile = refineProfile;
+    this.language = language;
+    this.sensitivity = resolvedSens.key;
+    this.filterFillers = filterFillers;
     this.paused = false;
     this.drafts = { loopback: "", mic: "" };
     if (options.clearExisting === true) {
@@ -265,6 +298,10 @@ class LiveCaptionsManager {
           allowVadOnly: true,
           twoPass: true,
           refineProfile,
+          language,
+          speechThreshold,
+          silenceThreshold,
+          filterFillers,
           sourceLabel: remoteLabel,
         });
         if (!res.success) {
@@ -282,6 +319,10 @@ class LiveCaptionsManager {
           allowVadOnly: true,
           twoPass: true,
           refineProfile,
+          language,
+          speechThreshold,
+          silenceThreshold,
+          filterFillers,
           sourceLabel: micLabel,
         });
         if (!res.success) {

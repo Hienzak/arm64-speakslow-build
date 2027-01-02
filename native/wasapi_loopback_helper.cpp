@@ -251,7 +251,9 @@ int RunListApps(DWORD excludePid) {
 
     std::map<DWORD, AppCandidate> apps;
 
-    // 1. Query WASAPI active/registered audio sessions first
+    // 1. Query WASAPI active/registered audio sessions on BOTH eMultimedia and eCommunications
+    //    render endpoints so VoIP apps (Discord, Teams, Zoom) routed to Communications devices
+    //    are accurately detected as active/playing.
     ComPtr<IMMDeviceEnumerator> enumerator;
     HRESULT hr = CoCreateInstance(
         __uuidof(MMDeviceEnumerator),
@@ -260,8 +262,21 @@ int RunListApps(DWORD excludePid) {
         IID_PPV_ARGS(&enumerator)
     );
     if (SUCCEEDED(hr) && enumerator) {
-        ComPtr<IMMDevice> device;
-        if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device)) && device) {
+        const ERole roles[] = { eMultimedia, eCommunications };
+        std::set<std::wstring> scannedDeviceIds;
+        for (ERole role : roles) {
+            ComPtr<IMMDevice> device;
+            if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, role, &device)) || !device) {
+                continue;
+            }
+            LPWSTR rawDevId = nullptr;
+            if (SUCCEEDED(device->GetId(&rawDevId)) && rawDevId) {
+                std::wstring devId(rawDevId);
+                CoTaskMemFree(rawDevId);
+                if (!scannedDeviceIds.insert(devId).second) {
+                    continue; // Same physical endpoint already scanned
+                }
+            }
             ComPtr<IAudioSessionManager2> mgr2;
             if (SUCCEEDED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, &mgr2)) && mgr2) {
                 ComPtr<IAudioSessionEnumerator> sessionEnum;

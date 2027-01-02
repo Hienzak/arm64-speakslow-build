@@ -1493,18 +1493,29 @@ class SherpaManager {
 
     try {
       const sessionId = options.sessionId || crypto.randomUUID();
+      const serverOptions = {
+        sample_rate: options.sampleRate || 16000,
+        two_pass: options.twoPass !== false,
+        allow_vad_only: allowVadOnly,
+        refine_profile: options.refineProfile || "auto",
+        language: options.language || "auto",
+        source_label: options.sourceLabel || "",
+        max_segment_sec: options.maxSegmentSec ?? 10.0,
+        filter_fillers: options.filterFillers !== false,
+      };
+      if (options.pauseSec != null) {
+        serverOptions.pause_sec = options.pauseSec;
+      }
+      if (options.speechThreshold != null) {
+        serverOptions.speech_threshold = options.speechThreshold;
+      }
+      if (options.silenceThreshold != null) {
+        serverOptions.silence_threshold = options.silenceThreshold;
+      }
       const result = await this._sendServerCommand({
         action: "stream_init",
         session_id: sessionId,
-        options: {
-          sample_rate: options.sampleRate || 16000,
-          two_pass: options.twoPass !== false,
-          allow_vad_only: allowVadOnly,
-          refine_profile: options.refineProfile || "auto",
-          source_label: options.sourceLabel || "",
-          pause_sec: options.pauseSec ?? 0.52,
-          max_segment_sec: options.maxSegmentSec ?? 10.0,
-        },
+        options: serverOptions,
       });
       return result;
     } catch (error) {
@@ -1595,9 +1606,9 @@ class SherpaManager {
     return await this._sendServerCommand({ action: "get_emoji_map" });
   }
 
-  async precogStart(profile = "standard") {
+  async precogStart(profile = "standard", language = "auto") {
     if (!this.serverReady) return { success: false, error: "服務器未就緒" };
-    return await this._sendServerCommand({ action: "precog_start", profile });
+    return await this._sendServerCommand({ action: "precog_start", profile, language });
   }
 
   async precogFeed(audioB64) {

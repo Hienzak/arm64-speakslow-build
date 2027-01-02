@@ -120,12 +120,17 @@ class TestTwoPassStreaming(unittest.TestCase):
         self.assertIn("正在測試", r2["draft_text"])
         self.assertEqual(r2["committed_segments"], [])
 
-        # 停頓 0.6s 靜音：觸發句末端點與 Pass-2 SenseVoice + 個人詞庫精修
-        for _ in range(3):
+        # 短停頓 0.4s 靜音（模擬 Discord Krisp 換氣斷訊）：動態停頓（短句 0.72s）不應過早硬切
+        for _ in range(2):
+            r_mid = srv.stream_feed("s1", _make_pcm_b64(0.2, amplitude=0.0), is_final=False)
+            self.assertEqual(r_mid["committed_segments"], [])
+
+        # 再補 0.4s 靜音（累計 0.8s >= 0.72s）：觸發句末端點與 Pass-2 SenseVoice + 個人詞庫精修
+        for _ in range(2):
             r_sil = srv.stream_feed("s1", _make_pcm_b64(0.2, amplitude=0.0), is_final=False)
 
         self.assertEqual(len(self.pass2_calls), 1)
-        # 緩衝長度應包含 0.3s pre-roll + 0.4s 語音 + 0.6s 尾靜音 = 1.3s (20800 samples)
+        # 緩衝長度應包含 0.3s pre-roll + 0.4s 語音 + 0.8s 尾靜音 = 1.5s
         fed_len, prof = self.pass2_calls[0]
         self.assertGreaterEqual(fed_len, int(16000 * 1.1))
         self.assertEqual(prof, "auto")
@@ -168,7 +173,7 @@ class TestTwoPassStreaming(unittest.TestCase):
         self.assertFalse(init_res["pass1_available"])
 
         srv.stream_feed("lite-session", _make_pcm_b64(0.35, amplitude=0.22))
-        r_commit = srv.stream_feed("lite-session", _make_pcm_b64(0.6, amplitude=0.0))
+        r_commit = srv.stream_feed("lite-session", _make_pcm_b64(0.8, amplitude=0.0))
         self.assertEqual(len(r_commit["committed_segments"]), 1)
         self.assertIn("FastAPI", r_commit["committed_segments"][0]["text"])
 
@@ -190,14 +195,116 @@ class TestTwoPassStreaming(unittest.TestCase):
             "We use FastAPI with PyTorch",
         )
 
-        # 低能量單字語氣幻聽（「嗯。」）在無草稿時應被過濾，不輸出假字幕
+        # 低能量單字語氣幻聽（「嗯。」）在 filter_fillers=True 且無草稿時應被過濾
         srv = self._build_server(with_pass1=False)
         srv._pass2_transcribe_fn = lambda _seg, _prof: ("嗯。", "sensevoice", True)
-        srv.stream_init("hallu-session", {"two_pass": True, "allow_vad_only": True})
+        srv.stream_init("hallu-session", {"two_pass": True, "allow_vad_only": True, "filter_fillers": True})
         srv.stream_feed("hallu-session", _make_pcm_b64(0.35, amplitude=0.015))
-        r_commit = srv.stream_feed("hallu-session", _make_pcm_b64(0.6, amplitude=0.0))
+        r_commit = srv.stream_feed("hallu-session", _make_pcm_b64(0.8, amplitude=0.0))
         self.assertEqual(r_commit["committed_segments"], [])
         self.assertEqual(r_commit["full_text"], "")
+
+        # 關閉 filter_fillers=False 時應保留「嗯。」
+        srv.stream_init("keep-filler", {"two_pass": True, "allow_vad_only": True, "filter_fillers": False})
+        srv.stream_feed("keep-filler", _make_pcm_b64(0.35, amplitude=0.015))
+        r_keep = srv.stream_feed("keep-filler", _make_pcm_b64(0.8, amplitude=0.0))
+        self.assertEqual(len(r_keep["committed_segments"]), 1)
+        self.assertIn("嗯", r_keep["committed_segments"][0]["text"])
+
+        # 開啟 filter_fillers=True 但為大聲明確回應（amplitude=0.08 -> active_rms≈0.056 >= 0.032），即使無草稿也應保留
+        srv.stream_init("loud-filler", {"two_pass": True, "allow_vad_only": True, "filter_fillers": True})
+        srv.stream_feed("loud-filler", _make_pcm_b64(0.35, amplitude=0.08))
+        r_loud = srv.stream_feed("loud-filler", _make_pcm_b64(0.8, amplitude=0.0))
+        self.assertEqual(len(r_loud["committed_segments"]), 1)
+
+    def test_quiet_discord_utterance_not_dropped_by_silence_dilution(self):
+        srv = self._build_server(with_pass1=False)
+        # 使用「靈敏」預設門檻（Discord 小聲語音場景）
+        srv.stream_init(
+            "discord-quiet",
+            {
+                "two_pass": True,
+                "allow_vad_only": True,
+                "language": "zh",
+                "speech_threshold": 0.0045,
+                "silence_threshold": 0.0030,
+            },
+        )
+        # 餵入超過 0.6s 待機靜音（驗證 pre_roll 會被精確裁在 <=0.35s=5600 samples）
+        for _ in range(4):
+            srv.stream_feed("discord-quiet", _make_pcm_b64(0.18, amplitude=0.0))
+        pre_total = sum(len(c) for c in srv.streaming_sessions["discord-quiet"]["pre_roll"])
+        self.assertLessEqual(pre_total, 5600)
+
+        # 小聲講話 0.4s（amp=0.011 -> active_rms≈0.0078；若用舊整段含靜音 RMS 會被稀釋到 <0.0042 導致整句消失）
+        srv.stream_feed("discord-quiet", _make_pcm_b64(0.4, amplitude=0.011))
+        r_commit = srv.stream_feed("discord-quiet", _make_pcm_b64(0.8, amplitude=0.0))
+        self.assertEqual(len(r_commit["committed_segments"]), 1)
+        self.assertEqual(r_commit["committed_segments"][0]["language"], "zh")
+        self.assertIn("台積電", r_commit["committed_segments"][0]["text"])
+
+    def test_long_continuous_speech_valley_split_carries_over_tail(self):
+        srv = self._build_server(with_pass1=False)
+        call_idx = {"n": 0}
+
+        def seq_pass2(seg_samples, refine_profile, lang):
+            call_idx["n"] += 1
+            self.pass2_calls.append((len(seg_samples), refine_profile, lang))
+            return f"第{call_idx['n']}段語音。", "sensevoice", True
+
+        srv._pass2_transcribe_fn = seq_pass2
+        srv.stream_init("long-speech", {"two_pass": True, "allow_vad_only": True, "max_segment_sec": 6.0})
+
+        # 連續講話 9.8 秒（超過 6.0 + 3.5 = 9.5s 硬上限），中間 8.2s 處有短暫低能量字隙（0.02），之後繼續講
+        committed_mid = []
+        for i in range(49):  # 49 * 0.2s = 9.8s
+            amp = 0.02 if i == 41 else 0.20
+            res = srv.stream_feed("long-speech", _make_pcm_b64(0.2, amplitude=amp))
+            if res["committed_segments"]:
+                committed_mid.extend(res["committed_segments"])
+
+        # 應在谷底切出第一段，並把尾音無縫延續留在 session 中（in_utterance=True）
+        self.assertEqual(len(committed_mid), 1)
+        sess = srv.streaming_sessions["long-speech"]
+        self.assertTrue(sess["in_utterance"])
+        self.assertGreater(sess["utterance_samples"], int(16000 * 0.3))
+
+        # 結束會話時，被延續的尾音應完整定稿為第 2 段（零掉字）
+        end_res = srv.stream_end("long-speech")
+        self.assertTrue(end_res["success"])
+        self.assertEqual(len(end_res["segments"]), 2)
+
+    def test_language_routing_preserves_japanese_and_normalizes_english(self):
+        srv = self._build_server(with_pass1=True)
+        seen_langs = []
+
+        def lang_pass2(_seg, _prof, lang):
+            seen_langs.append(lang)
+            if lang == "ja":
+                return "東京駅で変な図を見た。", "sensevoice", True
+            if lang == "en":
+                return "WE USE FAST API EVERY DAY.", "sensevoice", True
+            return "测试中文", "sensevoice", True
+
+        srv._pass2_transcribe_fn = lang_pass2
+
+        # 日文模式：不強開中文 Zipformer 草稿、原樣保留日文漢字（不被簡轉繁改成 驛/變/圖）
+        ja_init = srv.stream_init("ja-sess", {"two_pass": True, "language": "ja"})
+        self.assertTrue(ja_init["success"])
+        self.assertFalse(ja_init["pass1_available"])
+        self.assertEqual(ja_init["language"], "ja")
+        srv.stream_feed("ja-sess", _make_pcm_b64(0.4, amplitude=0.2))
+        ja_res = srv.stream_feed("ja-sess", _make_pcm_b64(0.8, amplitude=0.0))
+        self.assertEqual(seen_langs[-1], "ja")
+        self.assertEqual(ja_res["committed_segments"][0]["text"], "東京駅で変な図を見た。")
+
+        # 英文模式：套用大小寫修正與英文熱詞（FastAPI）
+        en_init = srv.stream_init("en-sess", {"two_pass": True, "language": "en"})
+        self.assertTrue(en_init["success"])
+        srv.stream_feed("en-sess", _make_pcm_b64(0.4, amplitude=0.2))
+        en_res = srv.stream_feed("en-sess", _make_pcm_b64(0.8, amplitude=0.0))
+        self.assertEqual(seen_langs[-1], "en")
+        self.assertEqual(en_res["committed_segments"][0]["text"], "We use FastAPI every day.")
 
 
 if __name__ == "__main__":

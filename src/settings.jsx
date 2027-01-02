@@ -39,7 +39,8 @@ const SettingsPage = () => {
     enable_streaming_mode: false,
     language: "zh-TW",
     convert_transcription: true,
-    asr_profile: "standard",          // 效能模式：standard（最準）/ fast（弱 CPU）
+    asr_profile: "standard",          // 效能模式：standard（最準）/ sensevoice（多語）/ fast（弱 CPU）
+    asr_language: "auto",             // 語音辨識語言：auto / zh / en / ja / ko / yue（離線輸入與即時字幕共用）
     console_input_method: "auto",     // 主控台輸入方式：auto（偵測自動切換）/ type（一律逐字打字）/ paste（一律貼上）
     clipboard_after_paste: "dictation", // 貼完剪貼簿留哪一份：dictation（留剛講的話）/ restore（還原原本複製的內容）
     mic_device_id: "",                // 指定麥克風（空=系統預設）
@@ -342,6 +343,7 @@ const SettingsPage = () => {
           language: allSettings.language || "zh-TW", // 默认繁体中文
           convert_transcription: allSettings.convert_transcription !== false, // 默认转换
           asr_profile: allSettings.asr_profile || "standard",
+          asr_language: allSettings.asr_language || "auto",
           console_input_method: allSettings.console_input_method || "auto",
           clipboard_after_paste: allSettings.clipboard_after_paste || "dictation",
           mic_device_id: allSettings.mic_device_id || "",
@@ -1059,8 +1061,50 @@ const SettingsPage = () => {
                     </select>
                   </div>
 
-                  {/* SenseVoice 模型狀態與手動下載列（選取 SenseVoice 或正在下載時顯示） */}
-                  {(settings.asr_profile === 'sensevoice' || senseVoiceDownloading) && senseVoiceStatus && (
+                  {/* 語音辨識語言（同時套用於語音輸入與即時字幕預設） */}
+                  <div className="flex items-center justify-between gap-4 pt-1">
+                    <div>
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        {t('settings.asrLanguage')}
+                      </label>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                        {t('settings.asrLanguageDesc')}
+                      </p>
+                      <p className="text-xs text-blue-600/80 dark:text-blue-400/90 mt-0.5">
+                        {t('settings.asrLanguageHint')}
+                      </p>
+                    </div>
+                    <select
+                      value={settings.asr_language || 'auto'}
+                      onChange={async (e) => {
+                        const v = e.target.value;
+                        handleInputChange('asr_language', v);
+                        if (window.electronAPI) {
+                          await window.electronAPI.setSetting('asr_language', v);
+                        }
+                        if (['en', 'ja', 'ko', 'yue'].includes(v)) {
+                          const latest = await window.electronAPI?.checkSenseVoiceModelFiles?.().catch(() => null);
+                          if (latest) setSenseVoiceStatus(latest);
+                          if (latest && !latest.models_downloaded) {
+                            handleDownloadSenseVoice();
+                            return;
+                          }
+                        }
+                        toast.success(t('settings.asrLanguageChanged'));
+                      }}
+                      className="px-3 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shrink-0"
+                    >
+                      <option value="auto">{t('settings.asrLangAuto')}</option>
+                      <option value="zh">{t('settings.asrLangZh')}</option>
+                      <option value="en">{t('settings.asrLangEn')}</option>
+                      <option value="ja">{t('settings.asrLangJa')}</option>
+                      <option value="ko">{t('settings.asrLangKo')}</option>
+                      <option value="yue">{t('settings.asrLangYue')}</option>
+                    </select>
+                  </div>
+
+                  {/* SenseVoice 模型狀態與手動下載列（選取 SenseVoice、指定外語或正在下載時顯示） */}
+                  {(settings.asr_profile === 'sensevoice' || ['en', 'ja', 'ko', 'yue'].includes(settings.asr_language) || senseVoiceDownloading) && senseVoiceStatus && (
                     <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-700/40 border border-gray-200 dark:border-gray-600/60">
                       <p className={`text-xs ${
                         senseVoiceDownloading
